@@ -68,12 +68,12 @@ A mount with two servos. Potentiometer 1 turns the pan servo (left and right) an
 <InArticleAd />
 
 
-A digital pin has two levels, on and off. PWM (pulse width modulation) gets values in between by switching the pin very fast and changing how long it stays on in each cycle. Two numbers describe the signal:
+A digital pin is on or off. PWM (pulse width modulation) gets values in between by switching it very fast and changing how long it stays on in each cycle. Two numbers describe the signal:
 
 - the period, the time of one full cycle (its inverse is the frequency)
 - the duty cycle, the part of the period that the pin is high, in percent
 
-A timer makes the signal with a counter and two stored numbers. The counter counts up from 0. When it reaches the number ARR it returns to 0, so ARR sets the period. The pin is high while the count is below the number CCR, so CCR sets the pulse width.
+A timer counts up from 0 and returns to 0 at the number ARR, so ARR sets the period. The pin is high while the count is below the number CCR, so CCR sets the pulse width.
 
 ```text
  count
@@ -225,7 +225,7 @@ Do not power servos from the Blue Pill's 3.3V regulator. A servo that is blocked
 <InArticleAd />
 
 
-A hobby servo holds an angle that you command. It does not read the duty cycle. It measures the width of each pulse in milliseconds, and it expects a pulse about every 20 ms (50 Hz). The SG90 accepts:
+A hobby servo holds the angle you command. It does not read the duty cycle: it measures the width of each pulse, and expects a pulse about every 20 ms (50 Hz). The SG90 accepts:
 
 | Pulse Width | Angle |
 |-------------|-------|
@@ -242,7 +242,7 @@ The pulse grows in a straight line with the angle: `pulse_us = 500 + (angle * 20
 <InArticleAd />
 
 
-A motor needs far more current than a pin can give, and to reverse it you must swap its two wires. An H-bridge does both. It is four electronic switches around the motor, drawn in the shape of the letter H. Closing one diagonal pair sends current one way through the motor, and the other pair sends it the other way. The L298N takes three signals: IN1 and IN2 choose the direction, and ENA switches the whole bridge on and off.
+A motor needs far more current than a pin can give, and to reverse it you must swap its two wires. An H-bridge does both: four electronic switches around the motor, in the shape of the letter H. One diagonal pair sends current one way through the motor, the other pair the other way. Closing both switches of one side shorts the supply (shoot-through) and burns them. The L298N cannot do that from its pins: IN1 and IN2 each set one side, top switch or bottom switch, and ENA switches the whole bridge on and off.
 
 | IN1 | IN2 | ENA (PWM) | Motor Action |
 |-----|-----|-----------|-------------|
@@ -252,16 +252,16 @@ A motor needs far more current than a pin can give, and to reverse it you must s
 | HIGH | HIGH | HIGH | Brake (both motor terminals connected to the supply) |
 | any | any | LOW | Coast (free spin, outputs disabled) |
 
-**Speed.** PWM on ENA switches the motor supply on and off 1000 times a second. The motor is too heavy and too slow to follow each pulse, so it responds to the average: at 50% duty it acts as if it had about half the supply voltage.
+**Speed.** PWM on ENA switches the motor supply on and off 1000 times a second. The motor is too heavy to follow each pulse and responds to the average: at 50% duty it acts as if it had about half the supply voltage.
 
-The 1 kHz frequency can be heard, so a small motor may whine softly. It suits the L298N, which switches slowly. A frequency above 20 kHz is silent, but this driver then wastes more power as heat.
+A small motor may whine softly at 1 kHz. That frequency suits the slow-switching L298N. Above 20 kHz is silent, but this driver then wastes more power as heat.
 
 ## Passive Buzzer Tones
 
 <InArticleAd />
 
 
-A passive buzzer makes sound at the frequency you drive it with. Here the duty cycle does not matter much and the period is the message: to play a note, set the TIM3 period (ARR) to the period of that note and the duty cycle to 50%, which is loudest. With a 1 MHz counter clock, `ARR = 1000000 / frequency - 1`. For the note A4 (440 Hz) that gives 2272.
+A passive buzzer sounds at the frequency you drive it with, so here the period is the message: to play a note, set the TIM3 period (ARR) to the period of that note and the duty cycle to 50%, which is loudest. With a 1 MHz counter clock, `ARR = 1000000 / frequency - 1`. For the note A4 (440 Hz) that gives 2272.
 
 | Note | Frequency (Hz) | ARR value (1 MHz clock) |
 |------|----------------|-------------------------|
@@ -277,7 +277,7 @@ A passive buzzer makes sound at the frequency you drive it with. Here the duty c
 To play a tone: set `TIM3->ARR` to the note value and `TIM3->CCR2` to ARR/2 (50% duty). To stop: set `TIM3->CCR2` to 0.
 
 :::note
-The motor (CH1) and the buzzer (CH2) share the TIM3 counter, so a new ARR also changes the motor period. If the motor CCR stayed the same, its duty cycle would change and the motor would slow down or speed up during each tone. The project code scales the motor CCR for the short tone (100 ms) and puts ARR back afterward. A product would use one timer for the motor and another for the buzzer.
+The motor (CH1) and the buzzer (CH2) share the TIM3 counter, so a new ARR also changes the motor period. With the same motor CCR, its duty cycle and speed would change during each tone. The project code scales the motor CCR for the short tone (100 ms) and puts ARR back afterward. A product would use one timer for the motor and another for the buzzer.
 :::
 
 ## Input Capture
@@ -285,13 +285,13 @@ The motor (CH1) and the buzzer (CH2) share the TIM3 counter, so a new ARR also c
 <InArticleAd />
 
 
-Input capture is PWM in the other direction: the timer measures a signal that comes in. It works like the lap button of a stopwatch. The counter runs, and at each rising edge on the pin the hardware copies the count into CCR at that instant. The difference between two copies is the period of the signal, in counts.
+Input capture is PWM in the other direction: the timer measures an incoming signal, like the lap button of a stopwatch. The counter runs, and at each rising edge the hardware copies the count into CCR. The difference between two copies is the period, in counts.
 
 In this lesson it is a test tool: connect your own servo output to it and check that the period really is 20 ms.
 
 To set TIM4_CH1 (PB6) as input capture in CubeMX: set Channel 1 to "Input Capture direct mode", rising edge, no input prescaler, no filter. Set the TIM4 Prescaler to **71** (1 us per count) and the Counter Period to **65535**. Enable the TIM4 global interrupt in NVIC.
 
-The counter has 16 bits, so it returns to 0 after 65,536 us. A signal with a longer period, which means a frequency below about 15 Hz, gives a wrong result.
+The 16-bit counter returns to 0 after 65,536 us, so a longer period (a frequency below about 15 Hz) gives a wrong result.
 
 ## Complete Project Code
 
@@ -568,7 +568,7 @@ while (1)
 <InArticleAd />
 
 
-The callback runs at every rising edge on PB6. It stores the first count, then the second, and divides 1,000,000 by the difference to get the frequency in hertz. If the counter returned to 0 between the two edges, the second count is the smaller one, and the code adds one full counter period to correct it.
+At each rising edge on PB6 the callback stores a count. After two, it divides 1,000,000 by their difference to get hertz. If the counter returned to 0 between the edges, the second count is the smaller, and the code adds one full counter period.
 
 ```c title="input_capture.c"
 /* USER CODE BEGIN PV */
@@ -659,7 +659,7 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 
 **Servo jitter.** A servo trembles when the width of its pulse changes by a few microseconds from one cycle to the next, or when its supply dips. Make the pulse in timer hardware, as this project does, and never by switching a pin in software. Put a large capacitor (470 uF or more) on the servo supply close to the servo connector, and keep servo wires away from motor wires.
 
-**Motor noise.** The brushes of a DC motor make sparks, and the sparks make electrical noise. A 100 nF ceramic capacitor across the motor terminals reduces it. Add 100 nF on the power input of the L298N, close to the chip. If the STM32 resets when the motor starts, the supply cannot give the starting current: add 100 to 470 uF on the motor supply.
+**Motor noise.** The brushes of a DC motor spark, and sparks make electrical noise. A 100 nF ceramic capacitor across the motor terminals reduces it. Add 100 nF on the power input of the L298N, close to the chip. If the STM32 resets when the motor starts, the supply cannot give the starting current: add 100 to 470 uF on the motor supply.
 
 **Separate supplies.** In a product, use one regulator for the logic (3.3V) and another for the motor (5 to 12V), and join the grounds at one point. See [Analog Electronics: Power Supply Design](/education/analog-electronics/power-supply-design/).
 

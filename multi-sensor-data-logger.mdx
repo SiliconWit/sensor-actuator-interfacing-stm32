@@ -78,7 +78,7 @@ You have used every part earlier in this course.
 
 ### Bus Allocation
 
-A small microcontroller has few communication ports, so the first design step is to decide which device uses which port. Here the BME280 and the OLED share one I2C bus. That works because each has its own address, but only one of them can be addressed at a time, so the program must finish with one before it starts with the other.
+A small microcontroller has few communication ports, so the first design step is to give each device a port. The BME280 and the OLED share one I2C bus, each with its own address, but only one can be addressed at a time, so the program finishes with one before it starts the other.
 
 ```text
  Multi-sensor system: which device is on which bus
@@ -108,9 +108,9 @@ A small microcontroller has few communication ports, so the first design step is
 
 ### Timing Architecture
 
-The tasks have different rhythms: the alarm must be checked ten times a second, and the phone needs new values only every 2 seconds. One main loop serves them all. In each pass it reads the millisecond count of `HAL_GetTick()` and asks each task in turn: has your interval passed? If so, the task runs and notes the time. This is called cooperative scheduling, and it needs no operating system.
+The tasks have different rhythms: the alarm is checked ten times a second, the phone needs new values only every 2 seconds. One main loop serves them all. In each pass it reads the millisecond count of `HAL_GetTick()` and asks each task in turn whether its interval has passed; if so, the task runs and notes the time. This cooperative scheduling needs no operating system.
 
-It works like one clerk who serves several counters in turn. While the clerk is busy at one counter, all the others wait. So no task is ever interrupted in the middle, which makes the shared I2C bus safe, but one slow task delays all the rest. Every task must be short.
+It is one clerk serving several counters in turn: while the clerk is busy at one, the others wait. No task is interrupted in the middle, which makes the shared I2C bus safe, but one slow task delays all the rest, so every task must be short.
 
 ```text
  Which task runs when
@@ -132,7 +132,7 @@ It works like one clerk who serves several counters in turn. While the clerk is 
 | Bluetooth send (JSON) | 2000 ms | About 70 ms (65 characters at 9600 baud) |
 | Button poll | Every pass | Under 1 ms |
 
-The loop ends with a 10 ms wait, so in a quiet pass the buttons are read about every 10 ms. In a pass that sends the Bluetooth message they wait 80 ms or more. A person does not notice that. A fast control task would, and it would need a timer interrupt.
+The loop ends with a 10 ms wait, so in a quiet pass the buttons are read about every 10 ms; in a pass that sends the Bluetooth message they wait 80 ms or more. A person does not notice that. A fast control task would, and it would need a timer interrupt.
 
 ## Complete Wiring Table
 
@@ -320,7 +320,7 @@ typedef struct {
 <InArticleAd />
 
 
-The BME280 returns raw numbers that mean nothing alone. Each chip stores its own calibration constants, which the driver reads once at startup. The formulas of the datasheet then turn the raw numbers into degrees Celsius, percent and hPa. Copy that arithmetic exactly: you do not need to follow it line by line. Both functions return 0 on failure, and the main loop uses this to detect a missing sensor.
+The BME280 returns raw numbers that mean nothing alone. The driver reads the chip's own calibration constants once at startup, and the datasheet formulas turn raw numbers into degrees Celsius, percent and hPa. Copy that arithmetic exactly; you need not follow it line by line. Both functions return 0 on failure, and the main loop uses this to detect a missing sensor.
 
 ```c title="bme280.c"
 #include "main.h"
@@ -625,7 +625,7 @@ const uint8_t font5x7[][5] = {
 <InArticleAd />
 
 
-FatFs is a library that reads and writes the FAT file system, so a computer can open the card. The logger adds one line per second and calls `f_sync` after each line. That writes the data to the card at once, so a power cut loses one line at most and not the whole file.
+FatFs reads and writes the FAT file system, so a computer can open the card. The logger adds one line per second and calls `f_sync` after each, which writes it to the card at once, so a power cut loses one line at most, not the whole file.
 
 ```c title="sd_logger.c"
 #include "fatfs.h"
@@ -836,7 +836,7 @@ void Display_Update(I2C_HandleTypeDef *hi2c, SystemState *state)
 <InArticleAd />
 
 
-The alarm decision is made here, in the firmware, ten times a second. It does not depend on the SD card, the phone or any network, so the relay still switches when all of those have failed. The rule is simple: the relay is on while the temperature is above the threshold, and the yellow LED warns when the temperature is within 5 degrees below it.
+The alarm decision is made here, in the firmware, ten times a second. It does not depend on the SD card, the phone or any network, so the relay still switches when all of those have failed. The relay is on while the temperature is above the threshold, and the yellow LED warns within 5 degrees below it. Near the threshold, sensor noise alone can switch the relay many times; a band of two levels (on above the threshold, off only 0.5 to 1 degree below it) stops that.
 
 ```c title="alarm.c"
 #include "main.h"
@@ -1164,7 +1164,7 @@ The WeAct Blue Pill Plus has its user LED on **PB2** (active low), not on PC13. 
 
 ### Test Sequence
 
-Test one part at a time. If everything is connected at once and nothing works, you cannot tell which part is at fault.
+Test one part at a time: if everything is connected at once and nothing works, you cannot tell which part is at fault.
 
 <Steps>
 1. **Check the onboard LED.** It blinks at about 1 Hz (500 ms on, 500 ms off). This shows that the main loop runs.
@@ -1211,7 +1211,7 @@ On a battery, switch off what is not in use. The BME280 can sleep between readin
 
 **Power budgeting:** The system draws up to 190 mA, and a 500 mA USB source is enough. With a LiPo cell, add a 3.3V regulator rated for 300 mA or more. The relay coil is the largest load during an alarm.
 
-**Enclosure design:** The OLED and buttons need openings in the panel, and the SD card slot must be reachable. The BME280 must be in the outside air, with ventilation holes near it, or the heat of the voltage regulator raises the temperature reading.
+**Enclosure design:** The OLED and buttons need panel openings and the SD card slot must be reachable. The BME280 needs outside air, with ventilation holes near it, or the regulator's heat raises the temperature reading.
 
 **Field testing:** Run the logger for 24 hours and check that the SD card data has no gaps. A watchdog reset shows as a timestamp that starts again from zero. Check the Bluetooth range: the HC-05 reaches about 10 meters indoors.
 

@@ -77,7 +77,7 @@ SPI (Serial Peripheral Interface) is fast because it is simple: no addresses, no
  └──────────┘          └──────────┘
 ```
 
-On every clock pulse one bit moves from master to slave on MOSI, and at the same moment one bit moves from slave to master on MISO. So a transfer is always an exchange, called full-duplex: to read a byte the master must send one (usually 0xFF), and when it sends a byte it also receives one, which it often ignores.
+On every clock pulse one bit moves from master to slave on MOSI while one bit moves back on MISO. So a transfer is always an exchange (full-duplex): to read a byte the master must send one (usually 0xFF), and each byte it sends brings one back, which it often ignores.
 
 | Signal | Direction | Function |
 |--------|-----------|----------|
@@ -101,7 +101,7 @@ The ST7735 and SD cards both use Mode 0 (CPOL=0, CPHA=0), so this project sets t
 
 ### Multiple Devices on One Bus
 
-All devices share MOSI, MISO and SCK. Each has its own CS pin, an ordinary output. Pull one CS low to talk to that device and keep the others high. A device whose CS is high ignores the clock and lets go of MISO. If two CS lines are low at once, both devices take the same bytes as their own, and both drive MISO.
+All devices share MOSI, MISO and SCK, and each has its own CS pin, an ordinary output. Pull one CS low and keep the others high, as a teacher calls one name and only that student answers. A device whose CS is high ignores the clock and lets go of MISO. With two CS lines low, both devices take the same bytes as their own and both drive MISO.
 
 ```text
  ST7735 TFT        STM32 Blue Pill         microSD module
@@ -171,7 +171,7 @@ An SD card is a 3.3V device. Many microSD modules are made for 5V boards and car
 <InArticleAd />
 
 
-SPI only moves bytes. It does not say what a byte means. The ST7735 must know whether a byte is a command (such as "switch on") or data (such as the color of a pixel). An extra pin, DC (data/command), tells it: DC low means command, DC high means data.
+SPI only moves bytes; it does not say what they mean. An extra pin, DC (data/command), tells the ST7735 whether a byte is a command (such as "switch on") or data (such as a pixel color): DC low means command, DC high means data.
 
 ### Pin Control Macros and SPI Helpers
 
@@ -250,7 +250,7 @@ void tft_init(void) {
 
 ### Drawing Functions
 
-You do not send the position of every pixel. You first name a rectangle on the screen, called a window (first and last column, first and last row). Then you send colors only, and the display fills the window left to right, top to bottom.
+You do not send the position of every pixel. You name a rectangle, a window (first and last column and row), then send colors only, and the display fills it left to right, top to bottom.
 
 A color is 16 bits, in a format called RGB565: 5 bits of red, 6 of green and 5 of blue. So each pixel is 2 bytes, and the full screen is 128 × 160 × 2 = 40,960 bytes. At 18 MHz that takes about 18 ms.
 
@@ -295,7 +295,7 @@ void tft_fill_screen(uint16_t color) { tft_fill_rect(0, 0, TFT_WIDTH, TFT_HEIGHT
 
 ### Simple Text Rendering
 
-The display has no letters inside it. The program must draw each character pixel by pixel from a table, called a font. This small font covers digits, punctuation and capital letters (ASCII space to Z). Each character is 5 columns of 7 pixels, one byte per column (bit 0 is the top row).
+The display has no letters inside it, so the program draws each character pixel by pixel from a table, a font. This small font covers digits, punctuation and capital letters (ASCII space to Z). Each character is 5 columns of 7 pixels, one byte per column (bit 0 is the top row).
 
 ```c title="main.c"
 /* Index = char - ' ' (ASCII space to Z) */
@@ -369,7 +369,7 @@ void tft_draw_string(uint16_t x, uint16_t y, const char *str, uint16_t color, ui
 
 ### Drawing a Scrolling Line Chart
 
-The chart fills the lower part of the screen. The last 128 values are kept in an array, one for each column. When the array is full, every value moves one place to the left and the new value goes in at the right. Between two neighboring points the function draws the pixels in between, so the line has no gaps.
+The chart fills the lower part of the screen. An array keeps the last 128 values, one per column. When it is full, every value moves one place left and the new one goes in at the right. The function also draws the pixels between neighboring points, so the line has no gaps.
 
 ```c title="main.c"
 #define CHART_Y      40
@@ -428,7 +428,7 @@ Writing a file takes two layers of software:
 
 ### SPI Speed Switching
 
-A card that has just received power accepts a clock of 400 kHz at most. Once set up, it accepts a faster clock, and the display wants the fastest. So the program changes the SPI prescaler (the divider of the 72 MHz bus clock) before it talks to each device:
+A freshly powered card accepts at most 400 kHz; once set up it accepts more, and the display wants the fastest. So the program changes the SPI prescaler (the divider of the 72 MHz bus clock) before it talks to each device:
 
 ```c title="main.c"
 static void spi_set_slow(void) {
@@ -749,7 +749,7 @@ The ST7735 datasheet allows a write clock up to 15.15 MHz, but most 1.8" modules
 
 **Supply current.** The SD card draws 50 to 100 mA while it writes and the backlight draws 20 to 40 mA. The regulator on the Blue Pill gives about 300 mA, which is enough.
 
-**Supply capacitor.** Put a 100 uF capacitor across the power pins of the SD module. A card draws short pulses of current when it writes, and they can pull the supply down and cause SPI errors.
+**Supply capacitor.** Put a 100 uF capacitor across the power pins of the SD module. A writing card draws short current pulses that can pull the supply down and cause SPI errors.
 
 <SensorActuatorInterfacingStm32Comments />
 

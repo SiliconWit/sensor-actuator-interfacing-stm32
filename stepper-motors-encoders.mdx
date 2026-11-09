@@ -80,7 +80,7 @@ This project uses 1/8 microstepping. The A4988 does the current sequencing.
 <InArticleAd />
 
 
-A microcontroller pin gives a few milliamperes, and a motor coil needs about one ampere at 12V. The A4988 stands between them. It takes two signals from the MCU, STEP (one pulse is one step) and DIR (the direction), and drives the two coils with the right currents, including microstepping and a current limit.
+A pin gives a few milliamperes; a motor coil needs about one ampere at 12V. The A4988 stands between them. From two MCU signals, STEP (one pulse is one step) and DIR (the direction), it drives both coils with the right currents, including microstepping and a current limit.
 
 ```text
  A4988 driver module
@@ -215,7 +215,7 @@ The Blue Pill GND and the 12V supply GND must be connected together. A voltage i
 <InArticleAd />
 
 
-A program that waits in `HAL_Delay()` between steps blocks the CPU, and nothing else can run. A timer interrupt does the job better. Each time the timer fires, the handler toggles the STEP pin and counts the step. The time between two interrupts sets the step rate, and the step rate is the speed.
+Waiting in `HAL_Delay()` between steps blocks the CPU. A timer interrupt is better: each time it fires, the handler toggles the STEP pin and counts the step. The time between interrupts sets the step rate, which is the speed.
 
 **Calculating the timer period for a step rate:**
 
@@ -233,7 +233,7 @@ The timer counts in ticks of 1 microsecond (72 MHz divided by the prescaler valu
 <InArticleAd />
 
 
-A rotor and its load have inertia, like a loaded cart: you cannot push it to walking speed in an instant. If the step pulses start at high speed, the rotor falls behind and steps are missed. The cure is a trapezoidal velocity profile: raise the speed along a ramp to the cruise speed, hold it, then lower it along a ramp so that the motor stops at the target.
+A rotor and its load have inertia, like a loaded cart that you cannot push to walking speed in an instant. Step pulses that start at high speed leave the rotor behind, and steps are missed. The cure is a trapezoidal velocity profile: ramp up to the cruise speed, hold it, then ramp down to stop at the target.
 
 ```text
  Trapezoidal velocity profile
@@ -275,7 +275,7 @@ $$
 <InArticleAd />
 
 
-A rotary encoder gives two square signals, A and B, as the knob turns. B is shifted from A by a quarter of a period. This arrangement is called quadrature. The signal that changes first shows the direction of rotation.
+A rotary encoder gives two square signals, A and B, a quarter period apart (quadrature). The one that changes first shows the direction, as the order in which two people pass a door shows which way they walk. Swapping the A and B wires reverses the count.
 
 ```text
  Quadrature signals, knob turning one way
@@ -287,9 +287,7 @@ A rotary encoder gives two square signals, A and B, as the knob turns. B is shif
         other way and B changes first.
 ```
 
-The STM32 timer has an encoder mode that reads these two signals in hardware. The counter goes up in one direction and down in the other, and no code runs for each pulse.
-
-In "Encoder Mode TI1 and TI2" (4x counting), every edge of both signals is one count. That is four counts per detent, the click you feel when you turn the knob. A typical encoder with 20 detents per revolution gives 80 counts per revolution.
+The STM32 timer's encoder mode reads both signals in hardware: the counter goes up in one direction and down in the other, with no code for each pulse. In "Encoder Mode TI1 and TI2" (4x counting), every edge of both signals is one count, four counts per detent, the click you feel when you turn the knob. A typical encoder with 20 detents per revolution gives 80 counts per revolution.
 
 The encoder counter has 16 bits (0 to 65535). The code starts it at the midpoint, 32768, so that the knob can turn in both directions without passing 0 or 65535.
 
@@ -298,9 +296,9 @@ The encoder counter has 16 bits (0 to 65535). The code starts it at the midpoint
 <InArticleAd />
 
 
-At power-on the program does not know where the carriage is, because a stepper has no position sensor. Homing solves this: the carriage moves slowly until it touches a switch at a known place, and the program calls that place zero.
+At power-on the program does not know where the carriage is, because a stepper has no position sensor. Homing solves this: the carriage moves slowly to a switch at a known place, and the program calls that place zero.
 
-The limit switches are wired as normally closed (NC) between the pin and GND, with the internal pull-up resistor enabled. While the switch is not pressed, it is closed and holds the pin LOW. When the carriage presses the switch, it opens and the pull-up makes the pin HIGH. This wiring is fail-safe: a broken wire also reads HIGH, the same as a pressed switch, so the motion stops.
+The limit switches are normally closed (NC) between the pin and GND, with the internal pull-up enabled. Not pressed, the switch is closed and holds the pin LOW. Pressed, it opens and the pull-up makes the pin HIGH. This is fail-safe: a broken wire also reads HIGH, like a pressed switch, so the motion stops.
 
 **Homing sequence:**
 
@@ -983,11 +981,11 @@ A stepper runs open loop: when it skips a step, the position is wrong and nothin
 
 **Microstepping and torque.** Finer microstepping gives less torque at each position, as the stepping mode table shows. If you need both fine resolution and high torque, use a larger motor or a gearbox.
 
-**Motor heating.** A stepper draws its rated current even when it stands still, so it is always warm. In a system that moves only now and then, use the ENABLE pin to switch the motor off while it rests. A motor that is switched off has no holding torque, so do not do this if gravity or a spring can move the axis.
+**Motor heating.** A stepper draws its rated current even standing still, so it is always warm. If it moves only now and then, switch it off with the ENABLE pin while it rests. Switched off, it has no holding torque, so do not do this if gravity or a spring can move the axis.
 
 **Back-EMF at high speed.** A turning motor generates its own voltage (back-EMF), which opposes the supply and reduces the torque at high speed. A higher supply voltage (up to the 35V limit of the A4988) gives more speed. 12V is enough for moderate speeds, and 24V is clearly better at high speed.
 
-**Cable shielding.** Motor cables carry current that is switched at high frequency, and they radiate interference. Use shielded cable for the motor and keep it apart from signal wires (encoder, limit switches, SPI, I2C). Twisting the two wires of each coil also helps.
+**Cable shielding.** Motor cables carry fast-switched current and radiate interference. Use shielded cable for the motor and keep it apart from signal wires (encoder, limit switches, SPI, I2C). Twisting the two wires of each coil also helps.
 
 **Closed-loop upgrade.** This lesson uses open-loop control: nothing measures where the motor really is. Where a missed step is not acceptable, add a linear encoder to the carriage and compare its count with the commanded step count. If they differ, the firmware can stop with a fault or correct the position.
 

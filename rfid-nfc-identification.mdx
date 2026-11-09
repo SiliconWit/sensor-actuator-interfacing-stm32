@@ -52,9 +52,9 @@ An access control system that scans for RFID cards, reads the UID (the identity 
 <InArticleAd />
 
 
-RFID (radio frequency identification) reads data from a small chip by radio. The card has no battery. The reader's antenna coil makes a magnetic field that alternates at 13.56 MHz, and when a card comes within 3 to 5 cm, the coil in the card collects enough energy from the field to power its chip. The two coils work like the two windings of a transformer with air between them.
+RFID (radio frequency identification) reads data from a small chip by radio. The card has no battery: the reader's antenna coil makes a magnetic field alternating at 13.56 MHz, and within 3 to 5 cm the card's coil collects enough energy to power its chip, like the two windings of a transformer with air between them.
 
-The card answers without a transmitter. It changes how much energy it takes from the field, and the reader detects these small changes (load modulation). NFC, the technology in phones, uses the same frequency and the same card standard, ISO 14443A, so most phones can read these cards too.
+The card answers without a transmitter, by changing how much energy it takes from the field; the reader detects these small changes (load modulation). NFC, the technology in phones, uses the same frequency and the same card standard, ISO 14443A, so most phones can read these cards too.
 
 ```text
  How the reader powers and reads a card
@@ -82,7 +82,7 @@ The chip in a MIFARE Classic 1K card is a small memory, divided like a cabinet w
 | Sector trailer | Block 3 of each sector | Contains Key A (6 bytes), access bits (4 bytes), Key B (6 bytes) |
 | Manufacturer block | Sector 0, Block 0 | Contains UID and manufacturer data (read-only) |
 
-The UID (Unique Identifier) of the card is in block 0 of sector 0. On a MIFARE Classic 1K it usually has 4 bytes. Newer MIFARE cards have 7-byte or 10-byte UIDs. The card gives its UID to any reader, with no key.
+The UID (Unique Identifier) is in block 0 of sector 0: usually 4 bytes on a MIFARE Classic 1K, 7 or 10 bytes on newer MIFARE cards. The card gives it to any reader, with no key.
 
 ```text
  MIFARE Classic 1K memory map
@@ -102,7 +102,7 @@ The UID (Unique Identifier) of the card is in block 0 of sector 0. On a MIFARE C
  └────── ────── ──────────────────────┘
 ```
 
-The blocks are numbered from 0 to 63 through the whole card, so block $b$ of sector $s$ has the number $4s + b$. The last block of each sector, the sector trailer, holds the keys and not your data.
+Blocks are numbered 0 to 63 through the whole card: block $b$ of sector $s$ is number $4s + b$. The last block of each sector, the sector trailer, holds the keys, not your data.
 
 **Default keys:** New MIFARE Classic cards have Key A and Key B both set to `0xFF 0xFF 0xFF 0xFF 0xFF 0xFF`. The reader must prove that it knows one of the keys (authentication) before it can read or write a block of that sector.
 
@@ -119,7 +119,7 @@ The RC522 module carries the MFRC522 chip and an antenna printed on the board. T
 
 **SPI communication protocol:**
 
-Every exchange starts with an address byte. The register address sits in bits 6 to 1, bit 0 is always 0, and bit 7 chooses the direction: 0 to write, 1 to read. So the code shifts the address one place to the left and, for a read, sets bit 7. For TxControlReg (0x14) the address byte is 0x28 to write and 0xA8 to read. The second byte carries the value: the STM32 sends it in a write, and the chip returns it in a read.
+Every exchange starts with an address byte: the register address in bits 6 to 1, bit 0 always 0, and bit 7 for the direction (0 write, 1 read). So the code shifts the address one place left and, for a read, sets bit 7. For TxControlReg (0x14) the address byte is 0x28 to write and 0xA8 to read. The second byte carries the value: the STM32 sends it in a write, and the chip returns it in a read.
 
 **Key MFRC522 registers** (the FIFO is a small queue inside the chip for the bytes that go to the card and come from it):
 
@@ -650,7 +650,7 @@ A reader cannot know how many cards are in its field, so the ISO 14443A standard
 <Steps>
 1. **REQA (Request command A).** The reader asks "is any card there?" with a short frame of 7 bits (0x26). Every card in the field answers with 2 bytes, the ATQA (Answer To Request A), which gives the card type.
 
-2. **Anti-collision.** Two cards may answer at the same time. The anti-collision procedure narrows the answers down to the UID of one card. With one card in the field, the usual case at a door, one round returns the 4-byte UID and a check byte, the BCC (the XOR of the four UID bytes).
+2. **Anti-collision.** Two cards may answer at once; this procedure narrows the answers down to the UID of one card. With one card in the field, the usual case at a door, one round returns the 4-byte UID and a check byte, the BCC (the XOR of the four UID bytes).
 
 3. **SELECT.** The reader sends the UID back with a SELECT command, and only that card stays active. It answers with the SAK (Select Acknowledge) byte, which also says whether the UID is complete or has more bytes (7-byte and 10-byte UIDs).
 
@@ -664,7 +664,7 @@ The door project needs only steps 1 and 2, because it uses the UID alone.
 <InArticleAd />
 
 
-A state machine keeps the program in one named state at a time, and each event moves it to the next state. The door has these states:
+A state machine keeps the program in one named state at a time; each event moves it to the next. The door has these states:
 
 | State | Description | Transitions |
 |-------|-------------|-------------|
@@ -1333,7 +1333,7 @@ The access bits say which key may read and which may write each block of the sec
 <InArticleAd />
 
 
-**Antenna and metal.** The antenna on the RC522 board reads at 3 to 5 cm in open air. Plastic or wood in front of it is fine. Metal weakens the 13.56 MHz field strongly, so keep the antenna at least 3 cm from any metal panel. Behind a metal door you need a separate antenna on a cable. Some commercial readers put a ferrite layer between the antenna and the metal.
+**Antenna and metal.** The RC522 antenna reads at 3 to 5 cm in open air, through plastic or wood. Metal weakens the 13.56 MHz field strongly, so keep the antenna at least 3 cm from any metal panel. Behind a metal door you need a separate antenna on a cable. Some commercial readers put a ferrite layer between the antenna and the metal.
 
 **Security limitations.** This project checks only the UID, and a UID can be read by any reader or phone and written to a blank card. The keys of MIFARE Classic do not close this gap: the Crypto-1 cipher was broken in 2008, and the 2009 paper "Wirelessly Pickpocketing a MIFARE Classic Card" by Garcia et al. showed that the keys can be recovered from the card alone. Classic is acceptable for learning and for low-risk uses such as a workshop door or a tool store. For money, personal data or real physical security, use MIFARE DESFire EV2/EV3 (AES-128) or MIFARE Plus in security level 3.
 

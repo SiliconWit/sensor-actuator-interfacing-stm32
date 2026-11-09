@@ -99,7 +99,7 @@ st-flash --reset write Debug/firmware.bin 0x08000000
 
 ### Why CubeIDE + HAL for This Course
 
-The [Embedded Programming: STM32](/education/embedded-programming-stm32/) course wrote directly to the registers, the control words inside the chip. That teaches what every bit does, but it is slow when a project has several external devices. In this course the time should go to the devices, so two tools from ST do the setup work:
+The [Embedded Programming: STM32](/education/embedded-programming-stm32/) course wrote directly to the registers, the control words inside the chip. That teaches every bit, but it is slow with several external devices. Here the time goes to the devices, so two tools from ST do the setup:
 
 - STM32CubeMX is a drawing of the chip. You click a pin, choose its job, and the tool warns you when two jobs need the same pin.
 - From that drawing it writes the setup code. The code uses the HAL (hardware abstraction layer), ST's library of ready functions such as `HAL_GPIO_WritePin()`.
@@ -266,7 +266,7 @@ A checked `.ioc` file for this lesson is in the [course GitHub repository](https
 :::
 
 :::note[What is in the GitHub repository]
-The course repository contains the `.ioc` file and the source files you write. It leaves out `Drivers/` and `Debug/`, because CubeMX writes `Drivers/` again when you click GENERATE CODE and CubeIDE writes `Debug/` again when you build. So the HAL always matches your CubeMX version.
+The repository holds the `.ioc` file and your source files. It leaves out `Drivers/` and `Debug/`: CubeMX writes `Drivers/` again on GENERATE CODE and CubeIDE writes `Debug/` on each build, so the HAL always matches your CubeMX version.
 :::
 
 ## GPIO Output: LEDs, Relay, and Buzzer
@@ -276,9 +276,9 @@ The course repository contains the `.ioc` file and the source files you write. I
 
 ### Driving an LED
 
-An LED with no resistor draws as much current as the pin can give, and that damages the pin. Plan for about 8 mA per pin on the STM32F103. The 25 mA in the datasheet is the absolute maximum, the point where damage begins, and not a working value.
+An LED with no resistor draws as much current as the pin can give, and that damages the pin. Plan for about 8 mA per pin on the STM32F103. The 25 mA in the datasheet is the absolute maximum, where damage begins, not a working value.
 
-A resistor in series sets the current. The pin gives 3.3 V and the LED keeps about 2 V across itself, so the resistor has the rest:
+A series resistor sets the current. The pin gives 3.3 V, the LED keeps about 2 V, and the resistor has the rest:
 
 $$
 I = \frac{3.3\,\text{V} - 2\,\text{V}}{330\,\Omega} \approx 4\,\text{mA}
@@ -340,7 +340,7 @@ The `delay_us` function waits for a number of microseconds. It is defined in the
 
 ### The Bounce Problem
 
-The two metal contacts in a switch are springs. When they meet they bounce apart and meet again, like a dropped ball, for 1 to 10 ms. In that time the signal goes high and low many times. To a processor that checks the pin millions of times a second, one press looks like five or ten presses. Removing the extra edges is called debouncing.
+The two metal contacts in a switch are springs. When they meet they bounce apart and meet again, like a dropped ball, for 1 to 10 ms. A processor that checks the pin millions of times a second sees one press as five or ten. Removing the extra edges is called debouncing.
 
 ### Hardware Debouncing
 
@@ -358,7 +358,7 @@ A capacitor across the button makes the pin voltage slow, so it cannot follow th
   GND      GND
 ```
 
-When the contacts close, the capacitor empties through them almost at once and the pin reads low. Each time the contacts bounce open, the capacitor refills through R, slowly. The time constant $RC$ sets how slowly, and the pin reads high again only when the voltage passes about 65% of the supply, which takes $1.05 \times RC$.
+Closed contacts empty the capacitor at once and the pin reads low. Each time they bounce open, it refills slowly through R. The pin reads high again only above about 65% of the supply, after $1.05 \times RC$.
 
 So $RC$ must be at least as long as the longest bounce, 10 ms:
 
@@ -394,9 +394,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 <InArticleAd />
 
 
-A program can poll the button: read the pin again and again in the main loop. But this alarm spends up to 50 ms inside one buzzer beep, and a short press in that time is lost. An interrupt works like a doorbell. You do not walk to the door every minute to look. The bell calls you.
+Polling reads the pin again and again in the main loop. This alarm spends up to 50 ms inside one buzzer beep, so a short press in that time is lost. An interrupt is a doorbell: you do not walk to the door every minute, the bell calls you.
 
-The EXTI (external interrupt) controller joins each GPIO pin to an interrupt line. When PB12 sees a falling edge (button pressed, pin pulled to GND), the processor stops the main loop, runs a short function, and returns.
+The EXTI (external interrupt) controller joins each GPIO pin to an interrupt line. On a falling edge at PB12 (button pressed, pin pulled to GND), the processor stops the main loop, runs a short function, and returns.
 
 CubeMX already set PB12 as EXTI12 with a falling-edge trigger. The generated code in `stm32f1xx_it.c` calls `HAL_GPIO_EXTI_IRQHandler()`, which clears the interrupt flag and calls `HAL_GPIO_EXTI_Callback()`. You write that callback (shown above) in `main.c`.
 
@@ -407,7 +407,7 @@ CubeMX already set PB12 as EXTI12 with a falling-edge trigger. The generated cod
 <InArticleAd />
 
 
-The HC-SR04 sends a burst of 40 kHz sound, too high to hear, and times the echo. The board does four things:
+The HC-SR04 sends a burst of 40 kHz sound, too high to hear, and times the echo. The board does four things (the 58 holds for air near 20 °C; sound is about 4% slower at 0 °C and 3% faster at 40 °C):
 
 <Steps>
 1. **Send a trigger pulse**: drive the Trigger pin HIGH for at least 10 microseconds, then LOW.
@@ -718,14 +718,14 @@ int main(void) {
 
 **Sensor placement.** The HC-SR04 hears inside a cone of about 15 degrees. Point it straight at the surface you want to detect, and keep it away from walls and corners that return false echoes. It cannot measure closer than about 2 cm.
 
-**Supply capacitors.** Place a 100 nF ceramic capacitor close to the VCC pin of every IC and module. The relay coil draws a pulse of current when it switches on. If that pulls the 5V rail down, the STM32 can reset. A 470 uF capacitor on the 5V rail prevents it.
+**Supply capacitors.** Place a 100 nF ceramic capacitor close to the VCC pin of every IC and module. The relay coil draws a current pulse at switch-on, and if that pulls the 5V rail down, the STM32 can reset. A 470 uF capacitor on the 5V rail prevents it.
 
 **Output speed.** Set the GPIO output speed to Low for LEDs and the relay. Slow edges make less radio noise on long PCB traces.
 
 </Card>
 
 :::tip[Testing without the relay]
-If you do not have a relay module yet, connect PA3 to an LED through a 330 ohm resistor instead. The logic is inverted (LED lights when active low), but you can verify the alarm logic works before adding the relay.
+Without a relay module, connect PA3 to an LED through a 330 ohm resistor. The logic is inverted (the LED lights when the relay would be off), but it tests the alarm logic before the relay arrives.
 :::
 
 <SensorActuatorInterfacingStm32Comments />

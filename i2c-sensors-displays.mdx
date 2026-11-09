@@ -69,7 +69,7 @@ A weather station that reads temperature, humidity and air pressure from a BME28
 
 I2C (Inter-Integrated Circuit) has two lines: SDA carries the data and SCL carries the clock. The master (here the STM32) makes the clock and starts every transfer. The slaves (the other chips) stay silent until they hear their own address.
 
-Many chips on one wire raise a question: what happens if one drives the wire high while another drives it low? On most wires that is a short circuit. I2C avoids it with open-drain outputs. A chip can only pull a line down to 0 V, or let it go. No chip ever drives a line high. A pull-up resistor from each line to 3.3V lifts the line when every chip has let go. So the bus cannot work without the two resistors.
+If one chip drove a shared wire high while another drove it low, that would be a short circuit. I2C avoids it with open-drain outputs: a chip can only pull a line down to 0 V or let it go, like a cord that anyone may pull but nobody can push. A pull-up resistor from each line to 3.3V lifts the line when every chip has let go, so the bus cannot work without the two resistors.
 
 ```text
  3.3V ─[2.2K]─┐
@@ -100,18 +100,18 @@ Every transfer has the same parts, in this order:
 - **Data**: one or more bytes, each followed by an ACK.
 - **Stop**: SDA rises while SCL is high. The bus is free.
 
-**The address in the HAL.** The address and the direction bit travel as one byte: the 7 address bits on the left and the direction bit on the right. Moving the address one place to the left doubles it, so 0x76 becomes 0xEC for a write and 0xED for a read. The HAL functions expect the address already moved (`0x76 << 1` = 0xEC) and set the direction bit themselves. If you pass 0x76 unchanged, the HAL calls address 0x3B and nobody answers.
+**The address in the HAL.** The 7 address bits and the direction bit travel as one byte, address on the left. Moving the address one place left doubles it: 0x76 becomes 0xEC for a write and 0xED for a read. The HAL expects the address already moved (`0x76 << 1` = 0xEC) and sets the direction bit itself. If you pass 0x76 unchanged, the HAL calls address 0x3B and nobody answers.
 
 ### Pull-Up Resistor Selection
 
-When a chip lets go of a line, the pull-up must lift it to 3.3V before the next clock edge. The wires and pins act as a small capacitor (the bus capacitance) that the resistor has to charge, so a faster bus needs a smaller resistor:
+When a chip lets go, the pull-up must lift the line to 3.3V before the next clock edge. It has to charge the wires and pins, a small capacitor (the bus capacitance), so a faster bus needs a smaller resistor:
 
 | Bus Speed | Typical Pull-Up | Max Bus Capacitance |
 |-----------|----------------|---------------------|
 | 100 kHz (Standard) | 4.7K | 400 pF |
 | 400 kHz (Fast) | 2.2K | 400 pF |
 
-A smaller resistor lifts the line faster, but every chip must sink more current to pull the line low, and the limit is 3 mA. With three devices on a breadboard (about 50 to 100 pF), 2.2K works well at 400 kHz.
+A smaller resistor is faster, but each chip must sink more current to pull the line low (limit 3 mA, so not below about 1K at 3.3V). With three devices on a breadboard (about 50 to 100 pF), 2.2K works well at 400 kHz.
 
 Many modules carry their own pull-ups (often 4.7K or 10K). All pull-ups on one line are in parallel, so each extra module lowers the total. If it falls below about 1K, the chips can no longer pull the line fully low. Remove the extra resistors (desolder them or cut the trace) and keep one pair of 2.2K.
 
@@ -218,9 +218,9 @@ If one device is missing, check its wiring, its power and its address pin. If no
 <InArticleAd />
 
 
-A driver is the code that knows how to talk to one chip. Most I2C chips are a set of numbered registers, small memory cells that hold settings and results. To read one, the master writes the register number and then reads the bytes that follow. `HAL_I2C_Mem_Read()` does both steps in one call.
+A driver is the code that talks to one chip. Most I2C chips are a set of numbered registers, small memory cells for settings and results. To read one, the master writes the register number, then reads the bytes that follow; `HAL_I2C_Mem_Read()` does both in one call.
 
-The BME280 measures temperature, pressure and humidity, but its raw numbers are not yet degrees or pascals. Each chip is measured in the factory, and its own correction constants (`dig_T1` and the others) are stored inside it. The driver reads them once, then puts every raw reading through the formulas that Bosch prints in the datasheet. You do not need to follow those formulas line by line. Copy them exactly.
+The raw BME280 numbers are not yet degrees or pascals. Each chip is measured in the factory and stores its own correction constants (`dig_T1` and the others). The driver reads them once, then puts every raw reading through the Bosch datasheet formulas. Copy those exactly; you need not follow them line by line.
 
 ### BME280 Register Map (Key Registers)
 
@@ -694,9 +694,9 @@ An EEPROM keeps its data when the power is off, so the log is still there after 
 
 Two properties of this chip cause most EEPROM faults.
 
-**It is busy after every write.** The I2C transfer only hands the bytes to the chip. The chip then needs up to 5 ms to store them, and in that time it does not answer its address. If you write again at once, the second write is lost. You can wait 5 ms, or call `HAL_I2C_IsDeviceReady()` again and again until the chip acknowledges. The second way is called acknowledge polling and is faster, because most writes finish early.
+**It is busy after every write.** The transfer only hands the bytes over; the chip then needs up to 5 ms to store them and does not answer its address meanwhile, so a second write at once is lost. Wait 5 ms, or call `HAL_I2C_IsDeviceReady()` until the chip acknowledges. This acknowledge polling is faster, because most writes finish early.
 
-**One write cannot cross a page.** Inside the chip, the address counter for a write covers one 64-byte page and then returns to the start of the same page. If you start at byte 60 of a page and send 10 bytes, the first 4 go to bytes 60 to 63 and the other 6 go to bytes 0 to 5 of the same page, over the data that was there. So a long write must be cut into parts that each end at a page border. `EEPROM_WritePage()` below does that.
+**One write cannot cross a page.** The write address counter covers one 64-byte page, then returns to the start of the same page. Start at byte 60 and send 10 bytes: 4 go to bytes 60 to 63 and 6 go to bytes 0 to 5, over the data there. So a long write must be cut into parts that each end at a page border. `EEPROM_WritePage()` below does that.
 
 ```c title="eeprom.h"
 #ifndef EEPROM_H
@@ -1239,7 +1239,7 @@ while (1)
 
 For a product, log less often (one entry a minute gives the header page about 2 years). Or remove the header: store a running number in the two reserved bytes of each entry and find the newest entry at startup.
 
-**Bus recovery.** If the STM32 resets in the middle of a transfer, a slave can be left holding SDA low, and then the master cannot make a start. The cure is to pulse SCL by hand 9 times, so the slave finishes its byte and lets go. The HAL does not do this. For firmware that must not hang, write a function that sets PB6 as a GPIO output, sends 9 pulses, and sets it back to I2C.
+**Bus recovery.** If the STM32 resets mid-transfer, a slave can be left holding SDA low, and the master cannot make a start. The cure is 9 SCL pulses by hand, so the slave finishes its byte and lets go. The HAL does not do this. For firmware that must not hang, write a function that sets PB6 as a GPIO output, sends 9 pulses, and sets it back to I2C.
 
 <SensorActuatorInterfacingStm32Comments />
 

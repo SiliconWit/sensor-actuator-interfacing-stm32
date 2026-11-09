@@ -101,7 +101,7 @@ On the STM32F103C8T6, CAN and USB share PA11 and PA12, so USB cannot be used wit
 
 In this project the ADC finishes a conversion every 21 microseconds. If the CPU fetched each result itself, it would be interrupted about 47,000 times a second and would do little else.
 
-DMA (direct memory access) removes that work. It is a part of the microcontroller that copies data between a peripheral and memory by itself, like a conveyor belt between a machine and a shelf. The CPU sets the source, the destination and the number of items once, and DMA makes every copy. The STM32F103 has one DMA controller (DMA1) with 7 channels, each wired to fixed peripherals.
+DMA (direct memory access) removes that work: it copies data between a peripheral and memory by itself, like a conveyor belt between a machine and a shelf. The CPU sets the source, destination and number of items once, and DMA makes every copy. The STM32F103 has one DMA controller (DMA1) with 7 channels, each wired to fixed peripherals.
 
 ```text
  DMA data flow (ADC to memory)
@@ -140,7 +140,7 @@ DMA (direct memory access) removes that work. It is a part of the microcontrolle
 
 In **normal mode**, DMA transfers the set number of items and stops. This suits a single job, such as sending one UART message.
 
-In **circular mode**, DMA returns to the start of the buffer when it reaches the end, and continues. This suits continuous ADC sampling. But DMA never waits for the CPU: a value that the program has not read when DMA comes round again is overwritten. A circular buffer holds the newest data, not all the data.
+In **circular mode**, DMA returns to the start of the buffer at the end and continues, which suits continuous ADC sampling. DMA never waits for the CPU: a value not yet read when DMA comes round again is overwritten. A circular buffer holds the newest data, not all the data.
 
 ### Double Buffering with Half-Transfer Interrupts
 
@@ -149,14 +149,14 @@ When every sample matters, DMA can raise two interrupts in circular mode:
 - **Half-transfer complete (HT):** the first half of the buffer is full
 - **Transfer complete (TC):** the second half is full, and DMA starts again at the beginning
 
-The CPU processes the first half while DMA fills the second half, and then the reverse. No sample is lost as long as the CPU finishes each half before DMA returns to it.
+The CPU processes one half while DMA fills the other, like two trays at a bakery. No sample is lost as long as the CPU finishes each half before DMA returns to it.
 
 ## Interrupt Architecture on Cortex-M3
 
 <InArticleAd />
 
 
-An interrupt is a hardware signal that makes the CPU leave the main program, run a short function called the interrupt service routine (ISR), and return. When several arrive together, the NVIC (Nested Vectored Interrupt Controller) decides the order, as an emergency room does: the most urgent case is served first, and it can interrupt the treatment of a less urgent one (preemption).
+An interrupt is a hardware signal that makes the CPU leave the main program, run a short function (the interrupt service routine, ISR), and return. When several arrive together, the NVIC (Nested Vectored Interrupt Controller) orders them like an emergency room: the most urgent is served first and can interrupt the treatment of a less urgent one (preemption).
 
 Each interrupt on the STM32F103 has a 4-bit priority. A grouping setting splits the 4 bits into a preemption priority and a sub-priority.
 
@@ -242,7 +242,7 @@ The cable is one line with a 120 ohm resistor between CANH and CANL at each of i
 
 Recessive is the resting state: no node drives the wires. A node that sends a dominant bit pulls the wires apart, so dominant always wins over recessive.
 
-This rule decides who may send (arbitration). Two nodes that start together both send their ID bit by bit, and both listen. At the first bit where the IDs differ, one node sends recessive (1) and reads dominant (0). It has lost: it stops at once and tries again later. The frame of the other node is not damaged. A 0 bit wins, so the lowest ID has the highest priority.
+This rule decides who may send (arbitration). Two nodes that start together send their IDs bit by bit and listen. At the first differing bit, one sends recessive (1) and reads dominant (0): it has lost, stops at once and tries again later, and the other frame is not damaged. A 0 bit wins, so the lowest ID has the highest priority.
 
 ### Standard CAN Frame Format
 
@@ -587,7 +587,7 @@ int main(void)
 
 ### CAN Filter Configuration (Mask Mode)
 
-Every frame reaches every node, so the CAN hardware filters frames before it interrupts the CPU. A filter in mask mode has an ID and a mask. Where a mask bit is 1, that bit of the incoming ID must equal the filter ID. Where it is 0, the bit is ignored.
+Every frame reaches every node, so the CAN hardware filters frames before it interrupts the CPU. A mask-mode filter has an ID and a mask: where a mask bit is 1, that bit of the incoming ID must equal the filter ID; where it is 0, the bit is ignored.
 
 Node B uses the ID 0x100 with the mask 0x700, which tests only the top three of the 11 ID bits, so every ID from 0x100 to 0x1FF passes. A second filter in list mode accepts one ID only, the heartbeat 0x001.
 

@@ -158,14 +158,14 @@ The HC-05 uses 3.3V logic, but its carrier board often has a 5V regulator. Measu
 <InArticleAd />
 
 
-Reading the UART one byte at a time in the main loop is not reliable for GPS data. The NEO-6M sends a burst of 400 or more bytes once per second. A byte that arrives while the CPU is busy is overwritten by the next one.
+Reading the UART one byte at a time in the main loop loses GPS data: the NEO-6M sends a burst of 400 or more bytes once per second, and a byte that arrives while the CPU is busy is overwritten by the next.
 
 Two hardware features remove this problem:
 
-- DMA (direct memory access) is a part of the microcontroller that copies each received byte from the UART into an array in memory, with no work from the CPU. In circular mode it returns to the start of the array when it reaches the end.
-- The idle line interrupt fires when the receive line has been quiet for the time of one frame. The GPS pauses after each burst, so this interrupt tells the program that a batch is ready.
+- DMA (direct memory access) copies each received byte from the UART into an array in memory, with no work from the CPU. In circular mode it returns to the start of the array at the end.
+- The idle line interrupt fires when the receive line has been quiet for one frame time. The GPS pauses after each burst, so this tells the program a batch is ready.
 
-Think of the circular buffer as a board with 512 lines. A clerk fills it and then starts again from the top, and never checks whether you have read the old lines. If the program does not read the buffer before DMA comes round again, the old bytes are lost. At about 400 bytes a second, 512 bytes hold a little more than one second of data, so the main loop must never block for longer than that.
+The circular buffer is a board of 512 lines that a clerk fills, then starts again from the top, never checking whether you have read the old lines. Bytes the program has not read before DMA comes round again are lost. At about 400 bytes a second, 512 bytes hold a little more than one second of data, so the main loop must never block longer than that (about 1.1 s if the block starts just before a burst).
 
 ### Circular DMA Buffer Setup
 
@@ -387,7 +387,7 @@ void parse_gga(char *sentence) {
 <InArticleAd />
 
 
-The HC-05 is a Bluetooth module that replaces a serial cable with a radio link (the Serial Port Profile, SPP). Bytes sent to its RX pin appear on the paired phone, and bytes the phone sends come out of its TX pin. The STM32 needs no special protocol: it writes to USART2 as if a cable were there.
+The HC-05 replaces a serial cable with a Bluetooth radio link (the Serial Port Profile, SPP). Bytes sent to its RX pin appear on the paired phone, and bytes from the phone come out of its TX pin, so the STM32 writes to USART2 as if a cable were there.
 
 ### AT Command Configuration
 
@@ -446,9 +446,9 @@ On the phone, use a Bluetooth serial terminal app (such as "Serial Bluetooth Ter
 <InArticleAd />
 
 
-A normal UART signal is a voltage measured against ground. On a long cable, noise from motors and a small difference between the two grounds change that voltage, and bits are read wrong. RS-485 sends each bit as the difference between two wires, A and B. With the MAX485, A higher than B is a logic 1 and B higher than A is a logic 0. Noise reaches both wires of a twisted pair almost equally, so the difference stays the same and the receiver still reads the bit. This allows reliable links of up to about 1200 meters at low baud rates.
+A normal UART signal is a voltage against ground. On a long cable, motor noise and a small difference between the two grounds change it, and bits are read wrong. RS-485 sends each bit as the difference between two wires, A and B: with the MAX485, A higher than B is a 1 and B higher than A is a 0. Noise reaches both wires of a twisted pair almost equally, so the difference survives, like the height between two people on a boat that the waves lift together. This gives reliable links of up to about 1200 meters at low baud rates.
 
-A long cable also reflects each edge back from its end, as a wave returns from the wall of a pool. A 120 ohm resistor between A and B at each of the two ends of the bus absorbs the edge. This is called termination.
+A long cable also reflects each edge from its end, as a wave returns from the wall of a pool. A 120 ohm resistor between A and B at each of the two ends of the bus absorbs it (termination).
 
 ```text
  RS-485 bus: two wires, terminated at both ends
@@ -465,7 +465,7 @@ A long cable also reflects each edge back from its end, as a wave returns from t
 
 ### Direction Control
 
-Only one node may drive the pair at a time, and the DE pin decides whether this node drives or listens. The firmware must set DE high, send the data, wait until the last bit has left the transmitter, and then set DE low. If DE falls too early, the end of the message is cut off. If it stays high, no other node can answer.
+Only one node may drive the pair at a time; the DE pin decides whether this node drives or listens. The firmware sets DE high, sends, waits until the last bit has left the transmitter, then sets DE low. If DE falls too early, the end of the message is cut off. If it stays high, no other node can answer.
 
 ```c title="main.c"
 #define RS485_TX_EN()  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET)
@@ -633,7 +633,7 @@ int main(void) {
 <InArticleAd />
 
 
-The firmware uses only two of the sentences that the NEO-6M sends. The others fill the buffer for nothing. The receiver accepts binary commands in the UBX format of its maker, u-blox, and one of them switches a sentence off. For example, to switch off the GSV (satellites in view) sentence on UART1:
+The firmware uses only two of the NEO-6M sentences; the others fill the buffer for nothing. A binary command in the UBX format of its maker, u-blox, switches a sentence off. For example, to switch off the GSV (satellites in view) sentence on UART1:
 
 ```c title="main.c"
 /* UBX-CFG-MSG: disable GSV on UART1 */

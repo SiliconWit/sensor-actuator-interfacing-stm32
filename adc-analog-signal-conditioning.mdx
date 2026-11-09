@@ -105,9 +105,7 @@ The STM32F103C8T6 has two ADCs (ADC1 and ADC2). How a converter works inside is 
 
 ### Input Impedance and Sampling Time
 
-Inside the ADC is a small capacitor (about 8 pF) that works like a cup. In the sampling time the cup fills from the pin. Then the pin is disconnected and the ADC measures the cup. The resistance of your source is the pipe that fills the cup, and a high resistance is a narrow pipe: if the sampling time is short, the cup is not yet full and the reading is wrong.
-
-So the source resistance that the STM32F103 accepts depends on the sampling time: about 0.4K at 1.5 cycles and about 50K at 55.5 cycles.
+Inside the ADC a small capacitor (about 8 pF) works like a cup. It fills from the pin during the sampling time, then the pin is disconnected and the ADC measures it. The source resistance is the pipe: a high resistance is a narrow pipe, and with a short sampling time the cup is not yet full and the reading is wrong. So the STM32F103 accepts about 0.4K at 1.5 cycles and about 50K at 55.5 cycles.
 
 The thermistor divider here acts as a 5K source (two 10K resistors side by side), and 239.5 cycles is far more than it needs. At a 12 MHz ADC clock each channel takes 21 us and three channels take 63 us, fast enough for a room that changes over minutes.
 
@@ -154,9 +152,7 @@ This works, but the program stands still while it waits for each conversion. Thr
 
 ### NTC Thermistor
 
-An ADC measures voltage, and a thermistor gives resistance. A voltage divider changes one into the other: two resistors in series share the supply in proportion to their values.
-
-The resistance of an NTC (negative temperature coefficient) thermistor falls as it warms. A 10K NTC has 10K at 25 degrees C, about 34K at 0 degrees C, and about 3.6K at 50 degrees C (for a B-value of 3950).
+An ADC measures voltage and a thermistor gives resistance. A voltage divider turns one into the other: two resistors in series share the supply in proportion to their values. An NTC (negative temperature coefficient) thermistor falls in resistance as it warms. A 10K NTC has 10K at 25 degrees C, about 34K at 0 degrees C, and about 3.6K at 50 degrees C (for a B-value of 3950).
 
 Put the thermistor on top and a fixed 10K resistor below:
 
@@ -178,7 +174,7 @@ At 25 degrees C: $V_{ADC} = 3.3 \times \frac{10000}{10000 + 10000} = 1.65$ V, th
 
 ### Steinhart-Hart Equation
 
-The resistance of a thermistor does not fall in a straight line, so the program needs a formula to go from resistance to temperature. The Steinhart-Hart equation is the accurate one:
+A thermistor's resistance does not fall in a straight line, so the program needs a formula from resistance to temperature. The Steinhart-Hart equation is the accurate one:
 
 $$
 \frac{1}{T} = A + B \cdot \ln(R) + C \cdot (\ln(R))^3
@@ -252,7 +248,7 @@ Signal conditioning means preparing a signal before the ADC measures it. This pr
 
 ### RC Low-Pass Filter
 
-A sensor wire picks up noise from digital pins that switch nearby. The noise is fast and the temperature is slow, so a filter can separate them. A resistor followed by a capacitor to ground passes slow changes and reduces fast ones. The reduction begins at the cutoff frequency $f_c$, in hertz, with $R$ in ohm and $C$ in farad:
+A sensor wire picks up fast noise from nearby digital pins, while the temperature changes slowly. A resistor followed by a capacitor to ground passes slow changes and reduces fast ones, beginning at the cutoff frequency $f_c$, in hertz, with $R$ in ohm and $C$ in farad:
 
 $$
 f_c = \frac{1}{2\pi RC}
@@ -272,7 +268,7 @@ The 5K of the divider is in series with the 1K, so without a buffer the real cut
 
 ### Op-Amp Buffer (LM358 Voltage Follower)
 
-The thermistor divider is a 5K source. The long sampling time handles that, but a buffer removes the problem for any sensor. A voltage follower is an op-amp (an amplifier chip) with its output wired back to its minus input. Its output copies the input voltage, takes almost no current from the sensor, and can give milliamps to fill the ADC capacitor quickly.
+The long sampling time handles the 5K thermistor divider, but a buffer removes the problem for any sensor: it makes the pipe wide. A voltage follower is an op-amp (an amplifier chip) with its output wired back to its minus input. Its output copies the input, takes almost no current from the sensor, and gives milliamps to fill the ADC capacitor quickly.
 
 The LM358 holds two op-amps and runs on one supply. Power it from the 5V pin (the note below gives the reason) and wire one half as a follower:
 
@@ -301,7 +297,7 @@ To run the buffer from 3.3V, use a rail-to-rail op-amp (one that works up to its
 Polling three channels one at a time keeps the program waiting. Two features of the chip remove the waiting:
 
 - In scan mode the ADC converts a list of channels one after another by itself. In continuous mode it starts the list again when it ends.
-- The ADC has one result register, so each new result overwrites the last one. DMA (direct memory access) is a part of the chip that copies each result into an array in memory as soon as it is ready, with no program code. It works like a conveyor belt between the ADC and the array.
+- The ADC has one result register, so each new result overwrites the last. DMA (direct memory access) copies each result into an array in memory as soon as it is ready, with no program code, like a conveyor belt between the ADC and the array.
 
 ```text
  ┌───────────────────────────────┐
@@ -362,7 +358,7 @@ From this point the hardware keeps `adc_dma_buf` up to date. The program reads t
 <InArticleAd />
 
 
-On a PC, `printf` writes to the screen. A microcontroller has no screen, so you tell `printf` where to send its characters. It calls a function named `_write`. Define that function to send the characters out of UART2:
+A microcontroller has no screen, so you tell `printf` where to send its characters: it calls a function named `_write`, which you define to send them out of UART2:
 
 ```c title="Printf redirection"
 /* USER CODE BEGIN 0 */
@@ -649,7 +645,7 @@ float SteinhartHart(float resistance) {
 
 **Supply capacitors.** Place a 100 nF ceramic capacitor within 5 mm of every IC power pin: the LM358, each STM32 VDD pin, and each sensor module.
 
-**Heat.** Mount the thermistor away from parts that make heat, such as voltage regulators. A large area of copper also carries heat to it, so use thin traces to the thermistor.
+**Heat.** Mount the thermistor away from warm parts such as voltage regulators, and use thin traces to it, because a large copper area carries heat.
 
 </Card>
 
