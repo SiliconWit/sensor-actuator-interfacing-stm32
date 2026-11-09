@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Stepper motors move in precise, repeatable increments without needing a feedback sensor for basic operation. Pair one with a proper acceleration profile and you get smooth, accurate positioning at speeds that would cause a constant-velocity approach to stall. Add a rotary encoder for user input and limit switches for homing, and you have the core motion control system found in CNC machines, 3D printers, and laboratory equipment. In this lesson you will build a complete linear positioning stage on the Blue Pill using the A4988 stepper driver, hardware timer step generation, trapezoidal acceleration, and STM32 encoder mode. #STM32 #StepperMotor #MotionControl
+A stepper motor that is told to run at full speed at once does not reach that speed. It stalls or skips steps, and nothing reports it: the program still trusts its own count, so every position after that is wrong. This is the usual cause of a 3D print that shifts sideways or a CNC cut in the wrong place. In this lesson you build a linear positioning stage on the Blue Pill. You drive a NEMA 17 stepper through an A4988 driver, make the step pulses with a timer, raise and lower the speed along a ramp, read a rotary encoder with a hardware timer, and find a known zero position with limit switches. #STM32 #StepperMotor #MotionControl
 
 ## What We Are Building
 
 <Card title="Precision Linear Positioning Stage" icon="star">
-A positioning system that homes automatically on startup, lets you dial in a target position with a rotary encoder, and moves the stepper motor to that position using a trapezoidal acceleration profile. Limit switches prevent overtravel, UART output provides real-time position feedback, and an LED indicates the system state (homing, idle, moving, limit hit).
+A positioning system that finds its zero position at startup (homing), lets you set a target position with a rotary encoder, and moves the stepper motor there with a speed ramp. Limit switches stop the carriage at the ends of travel, UART output reports the position, and an LED shows the state (homing, idle, moving, limit hit).
 </Card>
 
 **Project specifications:**
@@ -44,7 +44,7 @@ A positioning system that homes automatically on startup, lets you dial in a tar
 | Encoder | Rotary encoder with quadrature A/B channels and push button |
 | Limit switches | 2x normally closed (NC) microswitches |
 | Power | 12V 1A+ for motor, 3.3V from Blue Pill for logic |
-| Step timer | TIM2 output compare interrupt |
+| Step timer | TIM2 update (period elapsed) interrupt |
 | Encoder timer | TIM3 encoder mode |
 | Max speed | 800 steps/sec (at 1/8 microstepping) |
 | Acceleration | 2000 steps/sec^2 |
@@ -54,7 +54,9 @@ A positioning system that homes automatically on startup, lets you dial in a tar
 <InArticleAd />
 
 
-A bipolar stepper motor has two coils (phases) and four wires. By energizing the coils in sequence, the rotor advances one step at a time. A standard NEMA 17 with 200 steps per revolution gives 1.8 degrees per step.
+A bipolar stepper motor has two coils (phases) and four wires. When the coils are energized in sequence, the rotor moves one step at a time. A standard NEMA 17 has 200 steps per revolution, which is 1.8 degrees per step. The motor has no sensor: the controller counts the steps it sends and assumes that the rotor followed.
+
+A driver can also hold the rotor between two full steps by sharing the current between the coils. This is microstepping. It gives finer positions and smoother motion, with less torque at each position.
 
 **Stepping modes:**
 
@@ -67,41 +69,35 @@ A bipolar stepper motor has two coils (phases) and four wires. By energizing the
 | 1/16 step | 3200 | 0.1125 deg | ~30% rated | Smoothest |
 
 **Key terms:**
-- **Holding torque**: torque the motor exerts when energized but stationary (typically 0.2 to 0.5 Nm for NEMA 17)
-- **Detent torque**: small torque felt when turning a de-energized stepper (from the permanent magnets)
-- **Pull-out torque curve**: torque decreases as speed increases, eventually the motor stalls
+- **Holding torque**: the torque of the motor when it is energized and not moving (typically 0.2 to 0.5 Nm for NEMA 17)
+- **Detent torque**: the small torque you feel when you turn an unpowered stepper by hand (from the permanent magnets)
+- **Pull-out torque**: the largest load torque the motor can drive at a given speed. It falls as the speed rises. Ask for more and the motor stalls
 
-We use 1/8 microstepping as a good balance between resolution, torque, and smoothness. The A4988 handles all the current sequencing internally.
+This project uses 1/8 microstepping. The A4988 does the current sequencing.
 
 ## A4988 Driver Module
 
 <InArticleAd />
 
 
-The A4988 takes two control signals from the MCU (STEP and DIR) and drives the motor coils with the correct current waveforms. It handles microstepping, current limiting, and coil sequencing.
+A microcontroller pin gives a few milliamperes, and a motor coil needs about one ampere at 12V. The A4988 stands between them. It takes two signals from the MCU, STEP (one pulse is one step) and DIR (the direction), and drives the two coils with the right currents, including microstepping and a current limit.
 
 ```text
- A4988 Stepper Driver Wiring
-               12V Supply
-                  │
- ┌────────────────┴────────────────┐
- │          A4988 Module           │
- │                                  │
- │  VMOT ─── 12V    VDD ─── 3.3V  │
- │  GND ──── GND    GND ─── GND   │
- │                                  │
- │  STEP <── PA0    DIR <── PA1    │
- │  (TIM2)         (GPIO)         │
- │                                  │
- │  ENABLE <── PA2 (active low)    │
- │  MS1 <── PB3                    │
- │  MS2 <── PB4  (1/8 step:       │
- │  MS3 <── PB5   H, H, L)        │
- │                                  │
- │  1A ──┐         ┌── 2A          │
- │  1B ──┤ NEMA 17 ├── 2B          │
- │       └─────────┘               │
- └──────────────────────────────────┘
+ A4988 driver module
+                12V supply
+                    │
+ ┌──────────────────┴─────────────────┐
+ │ VMOT ── 12V        VDD ── 3.3V     │
+ │ GND  ── GND        GND ── GND      │
+ │                                    │
+ │ STEP   <── PA0  (one pulse is      │
+ │                  one step)         │
+ │ DIR    <── PA1  (direction)        │
+ │ ENABLE <── PA2  (low = motor on)   │
+ │ MS1, MS2, MS3 <── PB3, PB4, PB5    │
+ │                                    │
+ │ 1A, 1B ── coil 1   2A, 2B ── coil 2│
+ └────────────────────────────────────┘
 ```
 
 **Pin functions:**
@@ -133,10 +129,16 @@ The A4988 takes two control signals from the MCU (STEP and DIR) and drives the m
 | HIGH | HIGH | LOW | 1/8 step |
 | HIGH | HIGH | HIGH | 1/16 step |
 
-**Current limiting.** The A4988 has a trimmer potentiometer that sets the maximum coil current. The relationship is: Vref = Imax x 8 x Rsense. With typical 0.1 ohm sense resistors, Vref = Imax x 0.8. For a motor rated at 1.2A, set Vref to about 0.96V. Measure Vref between the trimmer wiper and GND with a multimeter while adjusting.
+**Current limiting.** The A4988 limits the coil current so that the motor does not overheat. A small trimmer on the module sets the limit, and you set it by measuring a reference voltage $V_{ref}$ (in volts) between the trimmer wiper and GND. With $I_{max}$ the current limit in amperes and $R_{sense}$ the sense resistor on the module in ohms:
+
+$$
+V_{ref} = I_{max} \times 8 \times R_{sense}
+$$
+
+With the usual 0.1 ohm resistors, $V_{ref} = 0.8 \times I_{max}$. For a motor rated at 1.2A, set $V_{ref} = 0.8 \times 1.2 = 0.96$ V.
 
 :::caution[Capacitor Required]
-The A4988 module requires a 100 uF electrolytic capacitor across VMOT and GND, as close to the module as possible. Most breakout boards include this capacitor, but verify yours has one. Without it, voltage spikes from the inductive motor load can destroy the driver chip.
+The A4988 module needs a 100 uF electrolytic capacitor across VMOT and GND, as close to the module as possible. Without it, voltage spikes from the motor coils can destroy the driver chip. Many small A4988 carrier boards do not include it, so check yours and add one if it is missing.
 :::
 
 ## Wiring
@@ -146,16 +148,7 @@ The A4988 module requires a 100 uF electrolytic capacitor across VMOT and GND, a
 
 ### A4988 to Blue Pill
 
-| A4988 Pin | Blue Pill Pin | Notes |
-|-----------|---------------|-------|
-| STEP | PA0 | Timer output for step pulses |
-| DIR | PA1 | GPIO output, direction control |
-| ENABLE | PA2 | GPIO output, active low |
-| MS1 | PB3 | GPIO output, set HIGH for 1/8 step |
-| MS2 | PB4 | GPIO output, set HIGH for 1/8 step |
-| MS3 | PB5 | GPIO output, set LOW for 1/8 step |
-| VDD | 3.3V | Logic power |
-| GND | GND | Common ground |
+The A4988 connections are in the pin function table above: STEP, DIR and ENABLE on PA0, PA1 and PA2, and MS1 to MS3 on PB3 to PB5.
 
 ### Rotary Encoder to Blue Pill (TIM3 Encoder Mode)
 
@@ -191,7 +184,7 @@ The A4988 module requires a 100 uF electrolytic capacitor across VMOT and GND, a
 | Blue Pill powered via ST-Link USB or separate 3.3V | Do not power the Blue Pill from 12V directly |
 
 :::danger[Common Ground Required]
-The Blue Pill GND and the 12V supply GND must be connected together. Without a common ground reference, the STEP and DIR signals have no defined voltage level relative to the A4988, and the driver will behave erratically or not respond at all.
+The Blue Pill GND and the 12V supply GND must be connected together. A voltage is always measured between two points. Without a shared ground the A4988 has no reference for the STEP and DIR signals, and it responds at random or not at all.
 :::
 
 ## CubeMX Configuration
@@ -202,13 +195,13 @@ The Blue Pill GND and the 12V supply GND must be connected together. Without a c
 <Steps>
 1. **Create a new STM32CubeIDE project** for STM32F103C8Tx.
 
-2. **TIM2 for step pulse generation.** In Timers, enable TIM2. Set Channel 1 to "Output Compare No Output" (we use the interrupt, not the physical pin output). Set Prescaler to 71 (72 MHz / 72 = 1 MHz tick). ARR (period) will be set dynamically in code. Enable TIM2 global interrupt in NVIC.
+2. **TIM2 for step pulse generation.** In Timers, enable TIM2 with Clock Source set to Internal Clock. Leave the channels disabled (we use the update interrupt and drive PA0 as a normal GPIO output). Set Prescaler to 71 (72 MHz / 72 = 1 MHz tick). ARR (period) will be set dynamically in code. Enable TIM2 global interrupt in NVIC.
 
 3. **TIM3 for encoder.** In Timers, enable TIM3 with Combined Channels set to "Encoder Mode". Both Channel 1 (PA6) and Channel 2 (PA7) will be configured automatically. Set encoder mode to "Encoder Mode TI1 and TI2" for 4x counting. Set the counter period (ARR) to 65535. Set the filter to 0x0F for debouncing.
 
 4. **USART1 for debug output.** In Connectivity, enable USART1 in Asynchronous mode. Baud rate 115200, 8N1.
 
-5. **GPIO outputs.** PA1 (DIR), PA2 (ENABLE), PB3 (MS1), PB4 (MS2), PB5 (MS3), all as GPIO_Output.
+5. **GPIO outputs.** PA0 (STEP), PA1 (DIR), PA2 (ENABLE), PB3 (MS1), PB4 (MS2), PB5 (MS3), all as GPIO_Output.
 
 6. **GPIO inputs.** PB10 (encoder button) as GPIO_Input with pull-up. PB14 and PB15 (limit switches) as GPIO_Input with pull-up.
 
@@ -222,13 +215,13 @@ The Blue Pill GND and the 12V supply GND must be connected together. Without a c
 <InArticleAd />
 
 
-The key insight for smooth stepper control: instead of using `HAL_Delay()` between steps (which blocks the CPU and prevents any other processing), we use a timer interrupt. Each time the timer fires, we toggle the STEP pin and advance the step counter. By changing the timer period between interrupts, we control the step rate, which directly controls speed.
+A program that waits in `HAL_Delay()` between steps blocks the CPU, and nothing else can run. A timer interrupt does the job better. Each time the timer fires, the handler toggles the STEP pin and counts the step. The time between two interrupts sets the step rate, and the step rate is the speed.
 
-**Calculating timer period for a desired step rate:**
+**Calculating the timer period for a step rate:**
 
-With a 1 MHz timer tick (prescaler = 71), the timer period in ticks equals 1,000,000 divided by the desired step rate in steps per second. For example, 400 steps/sec needs a period of 2500 ticks.
+The timer counts in ticks of 1 microsecond (72 MHz divided by the prescaler value plus one, 72, gives 1 MHz). The step period in ticks is 1,000,000 divided by the step rate in steps per second. For example, 400 steps/sec needs $1{,}000{,}000 / 400 = 2500$ ticks. The interrupt toggles the STEP pin, so it must fire twice per step, once for the rising edge and once for the falling edge. The code therefore loads half of this value, 1250, into the timer.
 
-| Desired Speed | Steps/sec (at 1/8 step) | Timer Period (ticks) | RPM |
+| Desired Speed | Steps/sec (at 1/8 step) | Step Period (ticks) | RPM |
 |---------------|------------------------|---------------------|-----|
 | Slow | 200 | 5000 | 7.5 |
 | Medium | 400 | 2500 | 15 |
@@ -240,52 +233,74 @@ With a 1 MHz timer tick (prescaler = 71), the timer period in ticks equals 1,000
 <InArticleAd />
 
 
-Starting a stepper motor at high speed causes missed steps because the rotor cannot accelerate instantly. The solution is a trapezoidal velocity profile: ramp up from zero to cruise speed, hold cruise speed, then ramp down to zero at the target position.
+A rotor and its load have inertia, like a loaded cart: you cannot push it to walking speed in an instant. If the step pulses start at high speed, the rotor falls behind and steps are missed. The cure is a trapezoidal velocity profile: raise the speed along a ramp to the cruise speed, hold it, then lower it along a ramp so that the motor stops at the target.
 
 ```text
- Trapezoidal Velocity Profile
+ Trapezoidal velocity profile
  Speed
  (steps/s)
   800 │         ┌──────────────┐
-      │        /│   Cruise     │\
+      │        /│              │\
       │       / │              │ \
       │      /  │              │  \
       │     /   │              │   \
-      │    /    │              │    \
-    0 │───/─────┴──────────────┴─────\──
+  100 │────/    │              │    \────
       └─────────────────────────────────>
-          Accel    Cruise       Decel
-          Phase    Phase        Phase
-             Position (steps)
+          Accel     Cruise      Decel
+                  Time (s)
 ```
 
-**Trapezoidal profile phases:**
+| Phase | Speed | Timer period |
+|-------|-------|--------------|
+| Accelerate | Rises from the start speed to the cruise speed | Shorter after each step |
+| Cruise | Constant | Constant |
+| Decelerate | Falls from the cruise speed to the start speed, then stops | Longer after each step |
 
-| Phase | Description | Timer Period |
-|-------|-------------|--------------|
-| Accelerate | Speed increases linearly from start speed to cruise speed | Period decreases each step |
-| Cruise | Constant speed at maximum velocity | Period stays constant |
-| Decelerate | Speed decreases linearly from cruise speed to stop | Period increases each step |
+How many steps does the ramp use? For a constant acceleration $a$, the speed $v$ after a distance $s$ follows $v^2 = v_0^2 + 2as$. With the start speed $v_0 = 100$ steps/s, the cruise speed $v = 800$ steps/s and $a = 2000$ steps/s$^2$:
 
-The acceleration is implemented by adjusting the timer period after each step. For linear acceleration, the period change per step follows: new_period = old_period - (old_period^2 * acceleration) / timer_freq^2. A simplified integer approximation works well in practice.
+$$
+s = \frac{v^2 - v_0^2}{2a} = \frac{800^2 - 100^2}{2 \times 2000} = 157 \text{ steps}
+$$
+
+The exact value is 157.5, and the code rounds it down. The ramp lasts $(800 - 100) / 2000 = 0.35$ s. A move shorter than $2 \times 157$ steps cannot reach the cruise speed, so the code accelerates for half of the move and decelerates for the other half.
+
+The code changes the speed after each step. One step lasts $1 / v$ seconds, so in that time the speed $v$ grows by $a / v$. The step period in ticks is then $T = f / v$, with $f$ the timer frequency in ticks per second. Written for the period alone, the same rule is:
+
+$$
+T_{new} = T_{old} - \frac{a \, T_{old}^3}{f^2}
+$$
 
 ## Rotary Encoder with Timer Encoder Mode
 
 <InArticleAd />
 
 
-The STM32's timer encoder mode is a hardware feature that counts quadrature encoder pulses without any software intervention. The timer counter register automatically increments or decrements based on the A and B channel phase relationship, giving you direction detection for free.
+A rotary encoder gives two square signals, A and B, as the knob turns. B is shifted from A by a quarter of a period. This arrangement is called quadrature. The signal that changes first shows the direction of rotation.
 
-In "Encoder Mode TI1 and TI2" (4x counting), every edge of both channels triggers a count, giving four counts per encoder detent. A typical encoder with 20 detents per revolution produces 80 counts per revolution.
+```text
+ Quadrature signals, knob turning one way
+ A  ────┐   ┌───┐   ┌───┐   ┌───
+        └───┘   └───┘   └───┘
+ B  ──────┐   ┌───┐   ┌───┐   ┌─
+          └───┘   └───┘   └───┘
+        A changes first. Turn the knob the
+        other way and B changes first.
+```
 
-The encoder counter is 16-bit (0 to 65535). We set the counter midpoint (32768) as the initial position so the encoder can turn in both directions without wrapping immediately.
+The STM32 timer has an encoder mode that reads these two signals in hardware. The counter goes up in one direction and down in the other, and no code runs for each pulse.
+
+In "Encoder Mode TI1 and TI2" (4x counting), every edge of both signals is one count. That is four counts per detent, the click you feel when you turn the knob. A typical encoder with 20 detents per revolution gives 80 counts per revolution.
+
+The encoder counter has 16 bits (0 to 65535). The code starts it at the midpoint, 32768, so that the knob can turn in both directions without passing 0 or 65535.
 
 ## Limit Switches and Homing
 
 <InArticleAd />
 
 
-Limit switches are wired as normally closed (NC) to ground. When the switch is not pressed, the circuit is closed and the pin reads LOW (through the pull-up and the closed switch to GND, the current path keeps the pin LOW). Wait, let us clarify: with a pull-up resistor enabled and the NC switch connected between the pin and GND, when the switch is closed (not triggered), the pin reads LOW. When the carriage hits the switch and opens it, the pin reads HIGH (pulled up). This is fail-safe: a broken wire reads the same as a triggered switch, stopping motion.
+At power-on the program does not know where the carriage is, because a stepper has no position sensor. Homing solves this: the carriage moves slowly until it touches a switch at a known place, and the program calls that place zero.
+
+The limit switches are wired as normally closed (NC) between the pin and GND, with the internal pull-up resistor enabled. While the switch is not pressed, it is closed and holds the pin LOW. When the carriage presses the switch, it opens and the pull-up makes the pin HIGH. This wiring is fail-safe: a broken wire also reads HIGH, the same as a pressed switch, so the motion stops.
 
 **Homing sequence:**
 
@@ -296,7 +311,7 @@ Limit switches are wired as normally closed (NC) to ground. When the switch is n
 
 3. Back off slowly (move in the opposite direction) until the switch closes again (pin goes LOW).
 
-4. Move forward very slowly (1/8 of cruise speed) until the switch triggers once more. This second trigger gives a precise, repeatable home position.
+4. Move forward very slowly (1/16 of cruise speed) until the switch triggers once more. This second trigger gives a precise, repeatable home position.
 
 5. Set the step counter to zero. This is now the origin.
 
@@ -358,8 +373,8 @@ static volatile int32_t accel_steps = 0;      /* Steps taken during acceleration
 static volatile int32_t decel_start = 0;      /* Step count at which deceleration begins */
 static volatile int32_t total_steps = 0;      /* Total steps for current move */
 static volatile int32_t step_count = 0;       /* Steps taken in current move */
-static volatile uint32_t current_period = 0;  /* Current timer period (ticks) */
-static volatile uint32_t cruise_period = 0;   /* Period at cruise speed */
+static volatile uint32_t current_period = 0;  /* Current timer period (ticks, half a step) */
+static volatile uint32_t cruise_period = 0;   /* Timer period at cruise speed */
 static volatile float current_speed = 0;      /* Current speed in steps/sec */
 static volatile MotionState_t motion_state = MOTION_IDLE;
 static volatile SystemState_t sys_state = SYS_HOMING;
@@ -429,8 +444,10 @@ static void UART_Print(const char *msg)
 /* --- Motion planner --- */
 static uint32_t Speed_To_Period(float speed)
 {
-    if (speed < 1.0f) return TIMER_FREQ;  /* Extremely slow, cap the period */
-    return (uint32_t)((float)TIMER_FREQ / speed);
+    /* The interrupt toggles the STEP pin, so it must fire twice per step:
+       the timer period is half of the step period. */
+    if (speed < 1.0f) return TIMER_FREQ / 2;  /* Extremely slow, cap the period */
+    return (uint32_t)((float)TIMER_FREQ / (2.0f * speed));
 }
 
 static void Motion_Start(int32_t steps_to_move)
@@ -545,14 +562,17 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     step_count++;
 
     /* Update position */
-    if (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1) == GPIO_PIN_SET) {
+    uint8_t forward = (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_1) == GPIO_PIN_SET);
+    if (forward) {
         current_pos++;
     } else {
         current_pos--;
     }
 
-    /* Check limit switches */
-    if (LimitHome_Read() || LimitEnd_Read()) {
+    /* Check the limit switch in the direction of travel only. After
+       homing the carriage rests on the home switch, so a move away
+       from it must not be stopped by that switch. */
+    if ((!forward && LimitHome_Read()) || (forward && LimitEnd_Read())) {
         Motion_Stop();
         sys_state = SYS_LIMIT_HIT;
         return;
@@ -925,7 +945,9 @@ CubeMX generates `SysTick_Handler` and `TIM2_IRQHandler` in `stm32f1xx_it.c`. Do
 <InArticleAd />
 
 
-If your NEMA 17 motor has four unlabeled wires, you need to identify which two wires form each coil. Use a multimeter in resistance mode: two wires that show a few ohms of resistance (typically 1 to 5 ohms) belong to the same coil. The other two wires form the second coil. If you swap the wires within a coil pair, the motor reverses direction. If you accidentally connect one wire from each coil to the same driver output, the motor will vibrate in place without rotating.
+If the four wires of your NEMA 17 motor have no labels, find the two coils with a multimeter in resistance mode. Two wires that show a few ohms (typically 1 to 5 ohms) are one coil. The other two are the second coil.
+
+If you swap the two wires of one coil, the motor turns the other way. If you connect one wire from each coil to the same driver output pair, the motor vibrates and does not turn.
 
 ## Testing the System
 
@@ -939,7 +961,7 @@ If your NEMA 17 motor has four unlabeled wires, you need to identify which two w
 
 3. **Observe the homing sequence.** The motor should turn slowly toward the home limit switch. When it hits the switch, it backs off and approaches again slowly. The terminal prints "Homed. Position: 0".
 
-4. **Turn the rotary encoder.** The terminal prints the new target position in steps and revolutions. Each encoder click adjusts the target by 10 steps.
+4. **Turn the rotary encoder.** The terminal prints the new target position in steps and revolutions. Each encoder click (4 counts) adjusts the target by 40 steps.
 
 5. **Press the encoder button.** The motor accelerates, cruises, and decelerates to the target position. Watch the serial output for speed and profile phase updates.
 
@@ -948,22 +970,26 @@ If your NEMA 17 motor has four unlabeled wires, you need to identify which two w
 7. **Verify position accuracy.** Command moves to specific positions and back to zero. The motor should return to the same physical location each time. If it drifts, the motor is missing steps (increase current, reduce max speed, or check the mechanical load).
 </Steps>
 
+:::tip[Instrument it]
+A stepper runs open loop: when it skips a step, the position is wrong and nothing shows it. An encoder on the motor shaft or the carriage (the closed-loop upgrade in the production notes below) gives the true position. The difference between the commanded step count and the measured position is the number of missed steps, an early sign of overload or a stall. The firmware must react at once, by stopping or lowering the speed. It can also [report the position error and stall events](/education/iot-systems/), so that siliconwit.io [keeps the record and raises an alarm](https://siliconwit.io) when an axis starts to lose steps.
+:::
+
 ## Production Notes
 
 <InArticleAd />
 
 
-**Resonance frequencies.** Stepper motors have natural resonance frequencies (typically 80 to 120 full steps/sec for NEMA 17) where vibration peaks and torque drops sharply. Microstepping reduces this problem significantly. If you hear loud buzzing at a specific speed, increase the acceleration rate to pass through that speed quickly rather than cruising at it.
+**Resonance.** A stepper has speeds (typically 80 to 120 full steps/sec for NEMA 17) at which it vibrates strongly and loses torque. Microstepping reduces this. If the motor buzzes loudly at one speed, do not cruise at that speed: accelerate through it quickly.
 
-**Microstepping vs. torque.** Each increase in microstepping resolution reduces the holding torque at each microstep position. Full-step mode gives 100% rated torque, while 1/16 microstepping gives roughly 30%. For applications requiring both high resolution and high torque, consider a motor with higher rated torque or use a gearbox.
+**Microstepping and torque.** Finer microstepping gives less torque at each position, as the stepping mode table shows. If you need both fine resolution and high torque, use a larger motor or a gearbox.
 
-**Motor heating.** A stepper motor draws its rated current even when stationary (holding current). This generates heat continuously. For intermittent-use systems, use the ENABLE pin to de-energize the motor when it is stationary and not under load. The motor will lose its holding torque when disabled, so account for this if the axis could move under gravity or spring force.
+**Motor heating.** A stepper draws its rated current even when it stands still, so it is always warm. In a system that moves only now and then, use the ENABLE pin to switch the motor off while it rests. A motor that is switched off has no holding torque, so do not do this if gravity or a spring can move the axis.
 
-**Back-EMF at high speed.** As the motor spins faster, the back-EMF generated by the coils opposes the supply voltage and reduces available torque. Using a higher supply voltage (up to the A4988's 35V limit) extends the usable speed range. A 12V supply is adequate for moderate speeds; 24V gives noticeably better high-speed performance.
+**Back-EMF at high speed.** A turning motor generates its own voltage (back-EMF), which opposes the supply and reduces the torque at high speed. A higher supply voltage (up to the 35V limit of the A4988) gives more speed. 12V is enough for moderate speeds, and 24V is clearly better at high speed.
 
-**Cable shielding.** Motor cables carry high-frequency chopped current and radiate electromagnetic interference. In a production system, use shielded cables for the motor wires and keep them separated from signal wires (encoder, limit switches, SPI, I2C). Twisting each coil pair also helps cancel radiated emissions.
+**Cable shielding.** Motor cables carry current that is switched at high frequency, and they radiate interference. Use shielded cable for the motor and keep it apart from signal wires (encoder, limit switches, SPI, I2C). Twisting the two wires of each coil also helps.
 
-**Closed-loop upgrade.** This lesson uses open-loop control (no position feedback from the motor itself). For applications where missed steps are unacceptable, add a linear encoder to the moving carriage and compare the encoder count against the commanded step count. If they diverge, the system can flag a fault or attempt recovery.
+**Closed-loop upgrade.** This lesson uses open-loop control: nothing measures where the motor really is. Where a missed step is not acceptable, add a linear encoder to the carriage and compare its count with the commanded step count. If they differ, the firmware can stop with a fault or correct the position.
 
 <SensorActuatorInterfacingStm32Comments />
 

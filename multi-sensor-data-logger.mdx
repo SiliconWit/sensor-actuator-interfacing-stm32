@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Every lesson in this course focused on one or two peripherals at a time. Real products never work that way. A commercial sensor node reads multiple sensors on a shared bus, logs data to storage, updates a display, streams wirelessly, and triggers alarms, all running concurrently on a single microcontroller. This capstone builds exactly that system. You will integrate the BME280 environmental sensor, SSD1306 OLED display, microSD card, HC-05 Bluetooth module, potentiometer, relay, buzzer, LEDs, and push buttons into one cohesive data logger with a state machine UI. #STM32 #Capstone #DataLogger
+Each part of a logger can work alone on the bench, and the whole can still fail: the display freezes while the SD card writes, a button press is missed while Bluetooth sends, or one loose sensor wire stops everything. Joining parts is a skill of its own. This capstone joins the parts of this course in one firmware: the BME280 environmental sensor, the SSD1306 OLED display, a microSD card, the HC-05 Bluetooth module, a potentiometer, a relay, a buzzer, LEDs and push buttons. You plan the buses, give each task its time, and make the system recover from faults. #STM32 #Capstone #DataLogger
 
 ## What We Are Building
 
 <Card title="Environmental Monitoring Station" icon="rocket">
-A standalone data acquisition system that reads temperature, humidity, and pressure from a BME280 sensor every 100 ms. The OLED display updates every 500 ms showing live readings and alarm threshold. The system logs CSV data to an SD card every second and streams JSON over Bluetooth every 2 seconds. A potentiometer sets the temperature alarm threshold. When temperature exceeds the threshold, a relay activates and a buzzer sounds an alarm pattern. Two push buttons cycle display pages and arm/disarm the alarm. Status LEDs indicate system state: green for normal, yellow for warning, red for alarm.
+A station that works without a computer. It reads temperature, humidity and pressure from a BME280 sensor every 100 ms and shows them on an OLED every 500 ms. Every second it adds a line to a CSV file (text with values separated by commas) on an SD card, and every 2 seconds it sends the values over Bluetooth as JSON, a text format that programs read easily. A potentiometer sets the alarm temperature. Above it, a relay switches on and a buzzer sounds. Two push buttons change the display page and arm or disarm the alarm. Three LEDs show the state: green for normal, yellow for warning, red for alarm.
 </Card>
 
 **System overview:**
@@ -52,26 +52,24 @@ A standalone data acquisition system that reads temperature, humidity, and press
 <InArticleAd />
 
 
-All parts are reused from previous lessons in this course.
+You have used every part earlier in this course.
 
-| Part | From Lesson | Bus/Pin |
+| Part | First used with | Bus/Pin |
 |------|------------|---------|
-| Blue Pill (STM32F103C8T6) | Lesson 1 | N/A |
-| ST-Link V2 clone | Lesson 1 | SWD |
-| BME280 module (I2C) | Lesson 4 | I2C1 |
-| SSD1306 OLED 128x64 (I2C) | Lesson 4 | I2C1 |
-| microSD card module | Lesson 5 | SPI1 |
-| microSD card | Lesson 5 | SPI1 |
-| HC-05 Bluetooth module | Lesson 6 | USART2 |
-| 10K potentiometer | Lesson 2 | ADC1 |
-| Relay module (5V, 1-channel) | Lesson 1 | GPIO |
-| Passive buzzer | Lesson 1 | GPIO |
-| Push buttons (x2) | Lesson 1 | GPIO |
-| LEDs (green, yellow, red) | Various | GPIO |
-| 330 ohm resistors (x3) | Various | LED current limiting |
-| 4.7K resistors (x2) | Lesson 4 | I2C pull-ups |
-| Breadboard | Lesson 1 | N/A |
-| Jumper wires | Lesson 1 | N/A |
+| Blue Pill (STM32F103C8T6) | GPIO | N/A |
+| ST-Link V2 clone | GPIO | SWD |
+| BME280 module (I2C) | I2C | I2C1 |
+| SSD1306 OLED 128x64 (I2C) | I2C | I2C1 |
+| microSD card module and card | SPI | SPI1 |
+| HC-05 Bluetooth module | UART | USART2 |
+| 10K potentiometer | ADC | ADC1 |
+| Relay module (5V, 1-channel) | GPIO | GPIO |
+| Buzzer | GPIO | GPIO |
+| Push buttons (x2) | GPIO | GPIO |
+| LEDs (green, yellow, red) | GPIO | GPIO |
+| 330 ohm resistors (x3) | GPIO | LED current limiting |
+| 4.7K resistors (x2) | I2C | I2C pull-ups |
+| Breadboard and jumper wires | GPIO | N/A |
 
 ## System Architecture
 
@@ -80,74 +78,61 @@ All parts are reused from previous lessons in this course.
 
 ### Bus Allocation
 
-The STM32F103C8T6 has limited peripherals, so bus assignment requires planning. The key constraint is that I2C1 is shared between the BME280 and OLED, meaning these two devices must be accessed sequentially (never simultaneously).
+A small microcontroller has few communication ports, so the first design step is to decide which device uses which port. Here the BME280 and the OLED share one I2C bus. That works because each has its own address, but only one of them can be addressed at a time, so the program must finish with one before it starts with the other.
 
 ```text
- Multi-Sensor System Architecture
+ Multi-sensor system: which device is on which bus
  ┌──────────────────────────────────────┐
- │            Blue Pill (STM32F103)     │
- │                                      │
- │  I2C1 ──┬── BME280 (0x76)           │
- │  PB6/7  └── SSD1306 OLED (0x3C)     │
- │                                      │
+ │         Blue Pill (STM32F103)        │
+ │  I2C1 ──┬── BME280 (0x76)            │
+ │  PB6/7  └── SSD1306 OLED (0x3C)      │
  │  SPI1 ───── microSD (CS=PA4)         │
  │  PA5/6/7                             │
- │                                      │
- │  USART2 ─── HC-05 Bluetooth         │
- │  PA2/3      (JSON to phone)         │
- │                                      │
+ │  USART2 ─── HC-05 Bluetooth          │
+ │  PA2/3      (JSON to phone)          │
  │  ADC1 ───── Potentiometer (PA0)      │
  │             (alarm threshold)        │
- │                                      │
- │  GPIO ──┬── Relay (PB12)            │
- │         ├── Buzzer (PB13)           │
- │         ├── LEDs: G/Y/R             │
- │         └── Buttons x2              │
+ │  GPIO ──┬── Relay (PB12)             │
+ │         ├── Buzzer (PB13)            │
+ │         ├── LEDs: green, yellow, red │
+ │         └── Buttons x2               │
  └──────────────────────────────────────┘
 ```
 
 | Bus | Devices | Clock Speed | Notes |
 |-----|---------|-------------|-------|
 | I2C1 (PB6 SCL, PB7 SDA) | BME280 (0x76), SSD1306 (0x3C) | 400 kHz | Different addresses, sequential access |
-| SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI) | microSD card (CS = PA4) | 18 MHz max | Single device, dedicated CS |
+| SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI) | microSD card (CS = PA4) | 4.5 MHz (prescaler 16) | Single device, dedicated CS |
 | USART2 (PA2 TX, PA3 RX) | HC-05 Bluetooth | 9600 baud | Default HC-05 baud rate |
 | ADC1 (PA0) | Potentiometer | N/A | Single channel, polling |
 
 ### Timing Architecture
 
-Different subsystems update at different rates. A simple tick counter in the main loop handles this without needing a real-time OS.
+The tasks have different rhythms: the alarm must be checked ten times a second, and the phone needs new values only every 2 seconds. One main loop serves them all. In each pass it reads the millisecond count of `HAL_GetTick()` and asks each task in turn: has your interval passed? If so, the task runs and notes the time. This is called cooperative scheduling, and it needs no operating system.
+
+It works like one clerk who serves several counters in turn. While the clerk is busy at one counter, all the others wait. So no task is ever interrupted in the middle, which makes the shared I2C bus safe, but one slow task delays all the rest. Every task must be short.
 
 ```text
- Cooperative Scheduling Timeline
- Time (ms)  0   100  200  300  400  500
-            |    |    |    |    |    |
- Sensor     *----*----*----*----*----*--
- (100 ms)
-
- OLED                            *--
- (500 ms)
-
- SD card                              *
- (1000 ms)
-
- Bluetooth                            .
- (2000 ms)
-
- Alarm      *----*----*----*----*----*--
- (100 ms)
-
- Buttons    *-*-*-*-*-*-*-*-*-*-*-*-*-
- (10 ms)
+ Which task runs when
+ ms        0  100 200 300 400 500 .. 1000
+ Sensor        *   *   *   *   *       *
+ Alarm         *   *   *   *   *       *
+ OLED                          *       *
+ SD card                               *
+ Bluetooth     every 2000 ms
+ Buttons       every pass of the loop
 ```
 
-| Task | Interval | Priority |
+| Task | Interval | Time it holds the loop |
 |------|----------|----------|
-| Sensor read (BME280 + ADC) | 100 ms | High |
-| Display update (OLED) | 500 ms | Medium |
-| SD card write (CSV) | 1000 ms | Medium |
-| Bluetooth send (JSON) | 2000 ms | Low |
-| Button poll | 10 ms | High |
-| Alarm check | 100 ms | High |
+| Sensor read (BME280 + ADC) | 100 ms | Under 1 ms |
+| Alarm check | 100 ms | Under 1 ms |
+| Display update (OLED) | 500 ms | About 25 ms (1,032 bytes at 400 kHz) |
+| SD card write (CSV) | 1000 ms | Depends on the card |
+| Bluetooth send (JSON) | 2000 ms | About 70 ms (65 characters at 9600 baud) |
+| Button poll | Every pass | Under 1 ms |
+
+The loop ends with a 10 ms wait, so in a quiet pass the buttons are read about every 10 ms. In a pass that sends the Bluetooth message they wait 80 ms or more. A person does not notice that. A fast control task would, and it would need a timer interrupt.
 
 ## Complete Wiring Table
 
@@ -165,8 +150,8 @@ Different subsystems update at different rates. A simple tick counter in the mai
 | PA2 | HC-05 RXD | USART2 TX |
 | PA3 | HC-05 TXD | USART2 RX |
 | PA0 | Potentiometer wiper | ADC1 Channel 0 |
-| PB12 | Relay module IN | Alarm relay control |
-| PB13 | Buzzer (+) | Alarm buzzer |
+| PB12 | Relay module IN | Alarm relay control (active low module) |
+| PB13 | Buzzer (+) | Alarm buzzer, switched on and off as a steady level. This sounds an active buzzer; the passive buzzer only clicks unless you drive it with a PWM tone as in the PWM lesson |
 | PB0 | Button 1 (to GND) | Display page cycle (pull-up) |
 | PB1 | Button 2 (to GND) | Alarm arm/disarm (pull-up) |
 | PB14 | Green LED (through 330R) | Normal status |
@@ -177,7 +162,7 @@ Different subsystems update at different rates. A simple tick counter in the mai
 | GND | All GND connections | Common ground |
 
 :::note[I2C Pull-ups]
-Both the BME280 and OLED share the same I2C bus. Use one pair of 4.7K pull-up resistors on PB6 (SCL) and PB7 (SDA) to 3.3V. Most breakout modules already have pull-ups onboard. If both modules have pull-ups, the effective resistance drops (two 4.7K in parallel = 2.35K), which is still acceptable for 400 kHz I2C. If you see signal integrity issues, remove the pull-ups from one module.
+An I2C bus needs one pull-up resistor on each line: 4.7K from PB6 (SCL) and from PB7 (SDA) to 3.3V. Most breakout modules already have pull-ups on the board. If both modules have them, the two act in parallel (two 4.7K give 2.35K), which is still acceptable at 400 kHz. If the devices do not answer reliably, remove the pull-ups from one module.
 :::
 
 ## CubeMX Configuration
@@ -185,33 +170,33 @@ Both the BME280 and OLED share the same I2C bus. Use one pair of 4.7K pull-up re
 <InArticleAd />
 
 
-Follow the CubeMX and CubeIDE setup from [Lesson 1](/education/sensor-actuator-interfacing-stm32/gpio-digital-interfacing/#creating-a-new-project) if this is your first project. The steps below assume you can create a new STM32F103C8Tx project, set up the clock, and import into CubeIDE.
+If this is your first project, follow the CubeMX and CubeIDE setup in the [GPIO lesson](/education/sensor-actuator-interfacing-stm32/gpio-digital-interfacing/#creating-a-new-project) first. The steps below assume that you can create an STM32F103C8Tx project, set the clock, and import it into CubeIDE.
 
 <Steps>
 1. **Create new project** in CubeMX for STM32F103C8Tx. Set **SYS** Debug to Serial Wire, **RCC** HSE to Crystal/Ceramic Resonator. In the **Clock Configuration** tab, set PLL Source to HSE, PLLMul to x9, System Clock Mux to PLLCLK, APB1 Prescaler to /2. HCLK should show 72 MHz.
 
-2. **USART2:** In the **Pinout & Configuration** tab, expand **Connectivity** in the left panel, click **USART2**, set Mode to **Asynchronous**. In Parameter Settings, set Baud Rate to **115200**. PA2 (TX) and PA3 (RX) turn green.
+2. **USART2:** In the **Pinout & Configuration** tab, expand **Connectivity** in the left panel, click **USART2**, set Mode to **Asynchronous**. In Parameter Settings, set Baud Rate to **9600** (the HC-05 default). PA2 (TX) and PA3 (RX) turn green.
 
 3. **ADC1:** Expand **Analog**, click **ADC1**. Check **IN0** (PA0 for potentiometer) and **Temperature Sensor Channel** (internal temp, IN16).
 
 4. **I2C1:** Under **Connectivity**, click **I2C1**, set Mode to **I2C**. In Parameter Settings, set I2C Speed Mode to **Fast Mode** (400 kHz). PB6 (SCL) and PB7 (SDA) turn green.
 
-5. **SPI1:** Under **Connectivity**, click **SPI1**, set Mode to **Full-Duplex Master**. In Parameter Settings (under Clock Parameters), set Prescaler to **16** (4.5 MHz). PA5 (SCK), PA6 (MISO), PA7 (MOSI) turn green. Then click **PA4** on the chip view and select **GPIO_Output** (SD card chip select).
+5. **SPI1:** Under **Connectivity**, click **SPI1**, set Mode to **Full-Duplex Master**. In Parameter Settings (under Clock Parameters), set Prescaler to **16** (4.5 MHz). PA5 (SCK), PA6 (MISO), PA7 (MOSI) turn green. Then click **PA4** on the chip view and select **GPIO_Output** (SD card chip select). Under **Middleware**, enable **FATFS** with the **User-defined** interface, as in the SPI lesson.
 
 6. **GPIO outputs:** Click each pin on the chip view and select **GPIO_Output**: **PB12** (relay), **PB13** (buzzer), **PB14** (green LED), **PB15** (yellow LED), **PA8** (red LED), **PC13** (onboard heartbeat LED).
 
-7. **GPIO inputs:** Click **PB0** on the chip view and select **GPIO_Input**. Click **PB1** and select **GPIO_Input**. Then go to **System Core > GPIO**, click **GPIO Settings** tab at the bottom, click the **PB0** row and set Pull-up/Pull-down to **Pull-up**. Do the same for **PB1**.
+7. **GPIO inputs:** Click **PB0** on the chip view and select **GPIO_Input**. Click **PB1** and select **GPIO_Input**. Then go to **System Core > GPIO**, click **GPIO Settings** tab at the bottom, click the **PB0** row and set Pull-up/Pull-down to **Pull-up**. Do the same for **PB1**. Finally, under **System Core**, click **IWDG** and activate it with Prescaler **64** and Reload **4095**. The IWDG (independent watchdog) is a timer that resets the microcontroller if the program does not refresh it in time, here within about 6.5 seconds. It restarts a logger that has stopped responding when nobody is there to press reset.
 
 8. **Project Manager:** Click the **Project Manager** tab. Set Project Name to `MultiSensorLogger`, choose a project location, verify Toolchain / IDE is **STM32CubeIDE**. Click **GENERATE CODE**.
 
 9. **Import into CubeIDE:** File > Import > General > Existing Projects into Workspace. Browse to the MultiSensorLogger folder. Build with Ctrl+B. You should see 0 errors, 0 warnings.
 </Steps>
 
-Your CubeMX configuration should match these after completing the steps above:
+After these steps, the pinout view and the clock tree should look like this:
 
-![CubeMX pinout configuration for the Multi-Sensor Data Logger](https://cdn.siliconwit.com/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger-cubemx-pinout-configuration.jpg)
+![CubeMX pinout view of the STM32F103C8Tx for the data logger: I2C1 on PB6 and PB7, SPI1 on PA5 to PA7 with PA4 as chip select output, USART2 on PA2 and PA3, the ADC input on PA0, the two buttons on PB0 and PB1 as inputs with pull-up, and outputs on PB12 to PB15, PA8 and PC13](https://cdn.siliconwit.com/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger-cubemx-pinout-configuration.jpg)
 
-![CubeMX clock configuration for the Multi-Sensor Data Logger](https://cdn.siliconwit.com/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger-cubemx-clock-configuration.jpg)
+![CubeMX clock tree: the 8 MHz crystal (HSE) is multiplied by 9 in the PLL to give 72 MHz, APB1 is divided by 2 to 36 MHz while its timers get 72 MHz, and the ADC clock is 72 MHz divided by 6, which is 12 MHz](https://cdn.siliconwit.com/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger-cubemx-clock-configuration.jpg)
 
 ### Generated Project Structure
 
@@ -240,18 +225,14 @@ After CubeMX generates and CubeIDE imports, you should see:
   - STM32F103C8TX_FLASH.ld
 </FileTree>
 
-This is the base CubeMX output. As we add the capstone code, we will create additional files inside `Core/Inc/` and `Core/Src/`.
+This is what CubeMX generates. The capstone code adds more files inside `Core/Inc/` and `Core/Src/`.
 
 :::tip[Reference .ioc file]
-A reference CubeMX `.ioc` file for this capstone is available in the [course GitHub repository](https://github.com/SiliconWit/sensor-actuator-interfacing-stm32/tree/main/codes/lesson-10-capstone). Open it in CubeMX (File > Open Existing Project) and click GENERATE CODE to produce the full project.
+A reference CubeMX `.ioc` file and the source files of this capstone (`main.c` and the drivers) are in the [course GitHub repository](https://github.com/SiliconWit/sensor-actuator-interfacing-stm32/tree/main/codes/lesson-10-capstone). Open the `.ioc` in CubeMX (File > Open Existing Project) and click GENERATE CODE. The `Drivers/` and `Debug/` folders are not in the repository: CubeMX creates `Drivers/` from the firmware package (STM32Cube FW_F1) that it downloads at first use, and CubeIDE creates `Debug/` when you build. So the HAL version always matches your CubeMX installation.
 :::
 
 :::tip[Verify your configuration]
-After generating, check that `main.c` contains these init calls: `MX_GPIO_Init()`, `MX_ADC1_Init()`, `MX_I2C1_Init()`, `MX_SPI1_Init()`, `MX_USART2_UART_Init()`. If any are missing, reopen the `.ioc` in CubeMX and verify the peripheral is enabled.
-:::
-
-:::note[What is in the GitHub repository]
-The [course repository](https://github.com/SiliconWit/sensor-actuator-interfacing-stm32/tree/main/codes/lesson-10-capstone) contains the `.ioc` file and custom source files (`main.c`, driver files). The `Drivers/` and `Debug/` folders are not included because CubeMX regenerates `Drivers/` when you click GENERATE CODE, and CubeIDE regenerates `Debug/` when you build. CubeMX pulls the HAL library from the firmware package (STM32Cube FW_F1) that it downloads on first use. If you have not downloaded it yet, CubeMX will prompt you when you click GENERATE CODE. This way you always get the HAL version that matches your CubeMX installation, avoiding version mismatch issues that cause hard to trace compile errors.
+After generating, check that `main.c` contains these init calls: `MX_GPIO_Init()`, `MX_ADC1_Init()`, `MX_I2C1_Init()`, `MX_SPI1_Init()`, `MX_USART2_UART_Init()`, `MX_FATFS_Init()`, `MX_IWDG_Init()`. If one is missing, open the `.ioc` in CubeMX again and enable that peripheral.
 :::
 
 ## Peripheral Initialization Order
@@ -259,7 +240,7 @@ The [course repository](https://github.com/SiliconWit/sensor-actuator-interfacin
 <InArticleAd />
 
 
-The initialization order matters for reliable startup:
+At reset every pin is an input, and the relay input is not driven. So the outputs are set first: the relay and the buzzer must be off before the slower parts start. The watchdog comes last, because a slow SD card at startup must not cause a reset.
 
 ```c title="init_order.c"
 /* 1. HAL and clocks first */
@@ -268,7 +249,7 @@ SystemClock_Config();
 
 /* 2. GPIO before anything else (CS pins, relay off, LEDs off) */
 MX_GPIO_Init();
-HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* Relay off */
+HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);   /* Relay off (active low) */
 HAL_GPIO_WritePin(GPIOB, GPIO_PIN_13, GPIO_PIN_RESET); /* Buzzer off */
 
 /* 3. Communication buses */
@@ -285,6 +266,8 @@ MX_IWDG_Init();
 
 <InArticleAd />
 
+
+Six tasks need the same readings. One structure, `SystemState`, holds everything that the tasks share, so each function receives one pointer and no task keeps a private copy that can become old.
 
 ```c title="data_types.h"
 #ifndef DATA_TYPES_H
@@ -336,6 +319,8 @@ typedef struct {
 
 <InArticleAd />
 
+
+The BME280 returns raw numbers that mean nothing alone. Each chip stores its own calibration constants, which the driver reads once at startup. The formulas of the datasheet then turn the raw numbers into degrees Celsius, percent and hPa. Copy that arithmetic exactly: you do not need to follow it line by line. Both functions return 0 on failure, and the main loop uses this to detect a missing sensor.
 
 ```c title="bme280.c"
 #include "main.h"
@@ -395,13 +380,14 @@ uint8_t BME280_Init(I2C_HandleTypeDef *hi2c)
     uint8_t ctrl_hum = 0x01;
     HAL_I2C_Mem_Write(hi2c, BME280_ADDR, 0xF2, 1, &ctrl_hum, 1, 100);
 
-    /* Configure: temp x2, pressure x2, normal mode */
-    uint8_t ctrl_meas = 0x4B;  /* osrs_t=010, osrs_p=010, mode=11 */
-    HAL_I2C_Mem_Write(hi2c, BME280_ADDR, 0xF4, 1, &ctrl_meas, 1, 100);
-
-    /* Config: standby 62.5 ms, filter coeff 4 */
+    /* Config: standby 62.5 ms, filter coeff 4. Write it while the sensor
+       is still in sleep mode; in normal mode the write may be ignored. */
     uint8_t config = 0x28;
     HAL_I2C_Mem_Write(hi2c, BME280_ADDR, 0xF5, 1, &config, 1, 100);
+
+    /* Configure: temp x2, pressure x2, normal mode (starts measuring) */
+    uint8_t ctrl_meas = 0x4B;  /* osrs_t=010, osrs_p=010, mode=11 */
+    HAL_I2C_Mem_Write(hi2c, BME280_ADDR, 0xF4, 1, &ctrl_meas, 1, 100);
 
     return 1;
 }
@@ -465,6 +451,8 @@ uint8_t BME280_Read(I2C_HandleTypeDef *hi2c, float *temp, float *hum, float *pre
 
 <InArticleAd />
 
+
+The driver draws into a framebuffer, an array in RAM with one bit for each of the 128 x 64 pixels. `SSD1306_Update` then sends the whole array to the display. Drawing is fast, and only the update uses the I2C bus.
 
 ```c title="ssd1306.h"
 #ifndef SSD1306_H
@@ -637,6 +625,8 @@ const uint8_t font5x7[][5] = {
 <InArticleAd />
 
 
+FatFs is a library that reads and writes the FAT file system, so a computer can open the card. The logger adds one line per second and calls `f_sync` after each line. That writes the data to the card at once, so a power cut loses one line at most and not the whole file.
+
 ```c title="sd_logger.c"
 #include "fatfs.h"
 #include "data_types.h"
@@ -653,9 +643,11 @@ uint8_t SD_Logger_Init(void)
     res = f_mount(&sd_fs, "", 1);
     if (res != FR_OK) return 0;
 
-    /* Open or create log file */
-    res = f_open(&log_file, "datalog.csv", FA_WRITE | FA_OPEN_APPEND);
+    /* Open or create log file, then move to its end to append.
+       (The FatFs R0.11 in the F1 package has no FA_OPEN_APPEND flag.) */
+    res = f_open(&log_file, "datalog.csv", FA_WRITE | FA_OPEN_ALWAYS);
     if (res != FR_OK) return 0;
+    f_lseek(&log_file, f_size(&log_file));
 
     /* Write CSV header if file is new (size == 0) */
     if (f_size(&log_file) == 0) {
@@ -705,7 +697,7 @@ uint8_t SD_Logger_Check(void)
 ```
 
 :::note[FatFS in CubeMX]
-Enable FATFS under Middleware in CubeMX. Set the SD interface to SPI and select SPI1. CubeMX generates the diskio driver stubs. You need to implement `disk_initialize`, `disk_read`, `disk_write`, and `disk_ioctl` for SPI SD card access. Many tutorials and HAL examples provide complete SPI SD card diskio implementations that work with the Blue Pill.
+Enable FATFS under Middleware in CubeMX and set the interface to User-defined. CubeMX generates empty functions in `user_diskio.c`. You must fill `USER_initialize`, `USER_read`, `USER_write` and `USER_ioctl` with the SPI SD card code from the SPI lesson.
 :::
 
 :::note[Linker note]
@@ -754,6 +746,7 @@ uint8_t BT_SendJSON(UART_HandleTypeDef *huart, SensorData *data)
 #include "data_types.h"
 #include <stdio.h>
 
+/* The font covers ASCII space to 'Z', so all text is uppercase */
 void Display_LiveData(SystemState *state)
 {
     char buf[24];
@@ -765,18 +758,18 @@ void Display_LiveData(SystemState *state)
     snprintf(buf, sizeof(buf), "H: %.1f %%", state->current.humidity);
     SSD1306_WriteString(0, 10, buf);
 
-    snprintf(buf, sizeof(buf), "P: %.0f hPa", state->current.pressure);
+    snprintf(buf, sizeof(buf), "P: %.0f HPA", state->current.pressure);
     SSD1306_WriteString(0, 20, buf);
 
-    snprintf(buf, sizeof(buf), "Thr: %.1f C", state->current.threshold_temp);
+    snprintf(buf, sizeof(buf), "THR: %.1f C", state->current.threshold_temp);
     SSD1306_WriteString(0, 30, buf);
 
     if (state->alarm_triggered) {
         SSD1306_WriteString(0, 45, "** ALARM **");
     } else if (state->alarm_armed) {
-        SSD1306_WriteString(0, 45, "Armed");
+        SSD1306_WriteString(0, 45, "ARMED");
     } else {
-        SSD1306_WriteString(0, 45, "Disarmed");
+        SSD1306_WriteString(0, 45, "DISARMED");
     }
 }
 
@@ -785,7 +778,7 @@ void Display_MinMax(SystemState *state)
     char buf[24];
     SSD1306_Clear();
 
-    SSD1306_WriteString(0, 0, "Min / Max");
+    SSD1306_WriteString(0, 0, "MIN / MAX");
 
     snprintf(buf, sizeof(buf), "T: %.1f / %.1f", state->temp_min, state->temp_max);
     SSD1306_WriteString(0, 14, buf);
@@ -799,9 +792,9 @@ void Display_LogCount(SystemState *state)
     char buf[24];
     SSD1306_Clear();
 
-    SSD1306_WriteString(0, 0, "SD Card Log");
+    SSD1306_WriteString(0, 0, "SD CARD LOG");
 
-    snprintf(buf, sizeof(buf), "Entries: %lu", state->log_count);
+    snprintf(buf, sizeof(buf), "ENTRIES: %lu", state->log_count);
     SSD1306_WriteString(0, 14, buf);
 
     snprintf(buf, sizeof(buf), "SD: %s", state->sd_card_ok ? "OK" : "FAIL");
@@ -813,9 +806,9 @@ void Display_SystemInfo(SystemState *state)
     char buf[24];
     SSD1306_Clear();
 
-    SSD1306_WriteString(0, 0, "System Info");
+    SSD1306_WriteString(0, 0, "SYSTEM INFO");
 
-    snprintf(buf, sizeof(buf), "Up: %lus", state->uptime_seconds);
+    snprintf(buf, sizeof(buf), "UP: %lu S", state->uptime_seconds);
     SSD1306_WriteString(0, 14, buf);
 
     snprintf(buf, sizeof(buf), "BME: %s", state->bme280_ok ? "OK" : "FAIL");
@@ -843,6 +836,8 @@ void Display_Update(I2C_HandleTypeDef *hi2c, SystemState *state)
 <InArticleAd />
 
 
+The alarm decision is made here, in the firmware, ten times a second. It does not depend on the SD card, the phone or any network, so the relay still switches when all of those have failed. The rule is simple: the relay is on while the temperature is above the threshold, and the yellow LED warns when the temperature is within 5 degrees below it.
+
 ```c title="alarm.c"
 #include "main.h"
 #include "data_types.h"
@@ -854,7 +849,7 @@ void Alarm_Check(SystemState *state)
 {
     if (!state->alarm_armed) {
         state->alarm_triggered = 0;
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* Relay off */
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);   /* Relay off (active low) */
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_13, GPIO_PIN_RESET); /* Buzzer off */
         return;
     }
@@ -864,22 +859,20 @@ void Alarm_Check(SystemState *state)
     if (state->current.temperature > state->current.threshold_temp) {
         /* Alarm triggered */
         state->alarm_triggered = 1;
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET); /* Relay on */
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* Relay on (active low) */
 
-        /* Buzzer pattern: beep-beep-pause (200ms on, 100ms off, 200ms on, 500ms off) */
+        /* Buzzer pattern: beep-beep-pause (200ms on, 100ms off, 200ms on, 500ms off).
+           This function runs every 100 ms, so one phase lasts 100 ms. */
+        uint32_t phase = buzzer_tick % 10;
         buzzer_tick++;
-        if (buzzer_tick < 2)       buzzer_state = 1;       /* First beep */
-        else if (buzzer_tick < 3)  buzzer_state = 0;       /* Gap */
-        else if (buzzer_tick < 5)  buzzer_state = 1;       /* Second beep */
-        else if (buzzer_tick < 10) buzzer_state = 0;       /* Pause */
-        else buzzer_tick = 0;
+        buzzer_state = (phase < 2) || (phase == 3) || (phase == 4);
 
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_13,
             buzzer_state ? GPIO_PIN_SET : GPIO_PIN_RESET);
     } else {
         state->alarm_triggered = 0;
         buzzer_tick = 0;
-        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);   /* Relay off */
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_13, GPIO_PIN_RESET);
     }
 
@@ -905,6 +898,8 @@ void Alarm_Check(SystemState *state)
 <InArticleAd />
 
 
+Read the `while (1)` loop first. Each task has the same form: `if (now - tick >= interval)`, then do the work and store `now`. Notice also how a fault is handled: a sensor or a card that fails is marked as failed and tried again later, and the other tasks continue.
+
 ```c title="main.c"
 #include "main.h"
 #include "fatfs.h"
@@ -929,8 +924,7 @@ uint32_t tick_sd = 0;
 uint32_t tick_bt = 0;
 uint32_t tick_second = 0;
 
-/* Button debounce */
-uint8_t btn1_prev = 1, btn2_prev = 1;
+/* Button debounce: number of consecutive polls with the button pressed */
 uint8_t btn1_count = 0, btn2_count = 0;
 
 /* Forward declarations */
@@ -965,28 +959,24 @@ void PollButtons(void)
     uint8_t b2 = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_1);
 
     /* Button 1: cycle display page */
-    if (btn1_prev == 1 && b1 == 0) {
-        btn1_count++;
-        if (btn1_count > 3) {  /* ~30 ms debounce */
+    if (b1 == 0) {
+        if (btn1_count < 255) btn1_count++;
+        if (btn1_count == 3) {  /* ~30 ms of steady low, acts once per press */
             sys.current_page = (DisplayPage)((sys.current_page + 1) % PAGE_COUNT);
-            btn1_count = 0;
         }
     } else {
         btn1_count = 0;
     }
-    btn1_prev = b1;
 
     /* Button 2: arm/disarm alarm */
-    if (btn2_prev == 1 && b2 == 0) {
-        btn2_count++;
-        if (btn2_count > 3) {
+    if (b2 == 0) {
+        if (btn2_count < 255) btn2_count++;
+        if (btn2_count == 3) {
             sys.alarm_armed = !sys.alarm_armed;
-            btn2_count = 0;
         }
     } else {
         btn2_count = 0;
     }
-    btn2_prev = b2;
 }
 
 int main(void)
@@ -1000,8 +990,8 @@ int main(void)
     MX_ADC1_Init();
     MX_FATFS_Init();
 
-    /* Initialize relay and buzzer off */
-    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET);
+    /* Initialize relay (active low) and buzzer off */
+    HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_SET);
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_13, GPIO_PIN_RESET);
 
     /* Green LED on during init */
@@ -1069,14 +1059,15 @@ int main(void)
             if (sys.current.humidity > sys.hum_max) sys.hum_max = sys.current.humidity;
 
             /* Check alarm */
-            sys.current.alarm_active = sys.alarm_triggered;
             Alarm_Check(&sys);
+            sys.current.alarm_active = sys.alarm_triggered;
         }
 
         /* Display update every 500 ms */
         if (now - tick_display >= 500) {
             tick_display = now;
             Display_Update(&hi2c1, &sys);
+            HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);  /* Heartbeat LED */
         }
 
         /* SD card write every 1 second */
@@ -1158,37 +1149,39 @@ int main(void)
 
 ### Flashing the Firmware
 
-In CubeIDE, click the **Run** button (green play icon) or use **Run > Run As > STM32 C/C++ Application**. If CubeIDE's built-in GDB server fails (common on Ubuntu 20.04 or older due to GLIBC version requirements), flash from the command line instead:
+In CubeIDE, click the **Run** button (green play icon). If the GDB server of CubeIDE fails (common on Ubuntu 20.04 or older), flash from the command line:
 
 ```bash
-arm-none-eabi-objcopy -O binary Debug/codes.elf Debug/codes.bin
-st-flash --reset write Debug/codes.bin 0x08000000
+arm-none-eabi-objcopy -O binary Debug/MultiSensorLogger.elf Debug/MultiSensorLogger.bin
+st-flash --reset write Debug/MultiSensorLogger.bin 0x08000000
 ```
 
-The `--reset` flag resets the MCU after flashing so it starts running immediately. Without it, you need to press the NRST button on the Blue Pill.
+The `--reset` flag restarts the MCU after flashing. Without it, press the NRST button on the Blue Pill.
 
 :::note[WeAct Blue Pill onboard LED]
-The WeAct Blue Pill Plus has its user LED on **PB2** (active low), not PC13 like generic Blue Pill clones. The firmware toggles both PB2 and PC13 so it works with either board variant. A blinking LED confirms the firmware is running.
+The WeAct Blue Pill Plus has its user LED on **PB2** (active low), not on PC13. On that board, also set PB2 as GPIO_Output in CubeMX and toggle it on the same line as PC13.
 :::
 
 ### Test Sequence
 
+Test one part at a time. If everything is connected at once and nothing works, you cannot tell which part is at fault.
+
 <Steps>
-1. **Check the onboard LED.** After flashing, the LED should blink at roughly 1 Hz (500 ms on, 500 ms off). This confirms the firmware is running and the main loop is executing.
+1. **Check the onboard LED.** It blinks at about 1 Hz (500 ms on, 500 ms off). This shows that the main loop runs.
 
-2. **Check the OLED.** It should briefly show "MULTI-SENSOR DATA LOGGER INITIALIZING..." then switch to the live data page showing temperature, threshold, pot value, uptime, and alarm status. If the display is blank, check I2C wiring (PB6 = SCL, PB7 = SDA) and verify VCC is connected to 3.3V.
+2. **Check the OLED.** Within half a second it shows the live data page. If it stays blank, check the I2C wiring (PB6 = SCL, PB7 = SDA) and that VCC is on 3.3V.
 
-3. **Verify the potentiometer.** Turn the knob. The THR value on the OLED should change between 15.0 and 50.0 degrees C. The POT value shows the raw ADC reading (0 to 4095). Any potentiometer value from 1K to 100K works. If no potentiometer is connected, the value will float randomly.
+3. **Check the potentiometer.** Turn the knob. THR on the OLED changes between 15.0 and 50.0 degrees C. Any potentiometer from 1K to 100K works. With no potentiometer the value changes at random.
 
-4. **Trigger the alarm.** Turn the potentiometer so THR drops below the current temperature reading (T). The OLED should switch from "ARMED - OK" to "** ALARM **". If LEDs and a buzzer are connected, the red LED (PA8) lights up, the relay (PB12) activates, and the buzzer (PB13) sounds.
+4. **Trigger the alarm.** Turn the potentiometer until THR is below the temperature T. The OLED changes from "ARMED" to "** ALARM **", the red LED (PA8) lights, the relay (PB12) switches on and the buzzer (PB13) sounds.
 
-5. **Test button functions** (if connected). Button 1 (PB0 to GND) cycles display pages. Button 2 (PB1 to GND) arms and disarms the alarm. Buttons use internal pull-ups, so each button connects between the pin and GND with no external resistor.
+5. **Test the buttons.** Button 1 (PB0 to GND) changes the display page. Button 2 (PB1 to GND) arms and disarms the alarm. The internal pull-ups are on, so the buttons need no resistor.
 
-6. **Add the BME280 sensor.** Connect to the same I2C bus as the OLED (PB6 SCL, PB7 SDA, 3.3V, GND). Both devices share the bus at different addresses (OLED = 0x3C, BME280 = 0x76).
+6. **Add the BME280 sensor** on the same I2C bus as the OLED (PB6 SCL, PB7 SDA, 3.3V, GND). The addresses differ (OLED = 0x3C, BME280 = 0x76).
 
-7. **Test the SD card.** After adding SD card logging code, remove the card, insert it into a computer, and check for datalog.csv with timestamped sensor readings.
+7. **Test the SD card.** Let the logger run, then put the card in a computer and open datalog.csv. It has one line per second.
 
-8. **Pair the HC-05** Bluetooth module. Open a serial terminal on your phone or computer. JSON lines should arrive every 2 seconds.
+8. **Pair the HC-05** and open a serial terminal on your phone or computer. A JSON line arrives every 2 seconds.
 </Steps>
 
 ## Power Considerations
@@ -1204,9 +1197,9 @@ The WeAct Blue Pill Plus has its user LED on **PB2** (active low), not PC13 like
 | SD card (write) | ~50 mA peak | Significant spikes during write |
 | HC-05 | ~30 mA | ~8 mA in connected idle |
 | Relay module | ~70 mA | Coil current when active |
-| Total (worst case) | ~190 mA | Exceeds USB 100 mA; use external supply |
+| Total (worst case) | ~190 mA | Above the 100 mA of an unconfigured USB port; a normal 500 mA port or charger is enough |
 
-For battery operation, consider powering down peripherals when idle. The BME280 can be put into sleep mode between readings. The OLED can be turned off with command 0xAE. The HC-05 can enter low-power mode via AT commands. The STM32 itself supports Stop mode with wake-on-interrupt from a timer, consuming under 20 uA.
+On a battery, switch off what is not in use. The BME280 can sleep between readings, command 0xAE turns the OLED off, and the STM32 has a Stop mode that draws under 20 uA until an interrupt wakes it.
 
 ## Production Notes
 
@@ -1214,15 +1207,15 @@ For battery operation, consider powering down peripherals when idle. The BME280 
 
 
 <Card title="From Breadboard to Product" icon="setting">
-**PCB layout:** Place decoupling capacitors (100 nF ceramic) within 5 mm of every IC power pin. Route I2C traces as short differential pairs. Keep the SD card traces short and away from noisy PWM signals. Use a ground pour on the bottom layer.
+**PCB layout:** Place a 100 nF ceramic decoupling capacitor within 5 mm of every IC power pin. Keep the I2C and SD card traces short and away from switching signals. Use a ground pour on the bottom layer.
 
-**Power budgeting:** The total system draws up to 190 mA under worst case. A USB power source provides 500 mA, which is sufficient. For battery operation with a LiPo cell, add a 3.3V LDO regulator rated for 300 mA or more. Budget for the relay coil current, which dominates during alarm state.
+**Power budgeting:** The system draws up to 190 mA, and a 500 mA USB source is enough. With a LiPo cell, add a 3.3V regulator rated for 300 mA or more. The relay coil is the largest load during an alarm.
 
-**Enclosure design:** The OLED and buttons need panel cutouts. The BME280 should be exposed to ambient air (not sealed inside). Route the SD card slot to be accessible. Include ventilation holes near the sensor to avoid heat buildup from the voltage regulator affecting temperature readings.
+**Enclosure design:** The OLED and buttons need openings in the panel, and the SD card slot must be reachable. The BME280 must be in the outside air, with ventilation holes near it, or the heat of the voltage regulator raises the temperature reading.
 
-**Field testing:** Deploy the logger for 24 hours and verify the SD card data covers the full period without gaps. Check that the watchdog never triggers (which would appear as a gap in timestamps). Monitor Bluetooth range: the HC-05 typically reaches 10 meters indoors.
+**Field testing:** Run the logger for 24 hours and check that the SD card data has no gaps. A watchdog reset shows as a timestamp that starts again from zero. Check the Bluetooth range: the HC-05 reaches about 10 meters indoors.
 
-**Reliability:** Add a startup self-test that checks each peripheral (BME280 chip ID, OLED ACK, SD card mount, UART echo) and reports failures on the OLED before entering the main loop. In production firmware, store a failure log in the STM32's backup registers so you can diagnose field failures.
+**Reliability:** Add a self-test at startup that checks each part (BME280 chip ID, OLED answer, SD card mount) and shows faults on the OLED before the main loop starts. Store a fault log in the backup registers of the STM32 so that you can study failures in the field.
 </Card>
 
 ## Course Summary
@@ -1230,7 +1223,7 @@ For battery operation, consider powering down peripherals when idle. The BME280 
 <InArticleAd />
 
 
-This course covered ten lessons progressing from basic GPIO interfacing to a complete multi-sensor integrated system:
+The ten lessons of this course, from one pin to a complete system:
 
 | Lesson | Topic | Key Skills |
 |--------|-------|------------|
@@ -1245,6 +1238,10 @@ This course covered ten lessons progressing from basic GPIO interfacing to a com
 | 9 | DMA, Interrupts, and CAN Bus | DMA architecture, NVIC priorities, bxCAN, two-node CAN network |
 | 10 | Capstone: Multi-Sensor Data Logger | Bus sharing, timing architecture, state machine UI, system integration |
 
+:::tip[Instrument it]
+A logger that writes only to an SD card keeps its data in one place, and nobody sees a fault until someone reads the card. The same firmware can also [send its readings to a server](/education/iot-systems/) over Wi-Fi or a cellular modem, in batches, so that siliconwit.io [keeps the history, draws the charts and sends an alert](https://siliconwit.io) when a value passes a limit. The relay and the buzzer stay under the control of the firmware. The remote platform is for oversight, alerts and records.
+:::
+
 ## Where to Go Next
 
 <InArticleAd />
@@ -1252,11 +1249,11 @@ This course covered ten lessons progressing from basic GPIO interfacing to a com
 
 <CardGrid>
   <Card title="IoT Systems" icon="star">
-    The [IoT Systems](/education/iot-systems/) course takes these sensor nodes online. Connect your STM32 or ESP32 to MQTT brokers, build cloud dashboards, and implement over-the-air firmware updates. The data logger you built here becomes the edge device in a full IoT architecture.
+    The [IoT Systems](/education/iot-systems/) course takes these sensor nodes online. You connect an STM32 or ESP32 to MQTT brokers, build cloud dashboards, and update firmware over the air. The data logger of this lesson becomes the device at the edge of that system.
   </Card>
 
   <Card title="Edge AI / TinyML" icon="rocket">
-    The [Edge AI and TinyML](/education/edge-ai-tinyml/) course adds machine learning inference directly on microcontrollers. Run anomaly detection on sensor data, classify audio with neural networks, and deploy TensorFlow Lite models on Cortex-M devices. The sensor interfacing skills from this course provide the data acquisition foundation that every TinyML application needs.
+    The [Edge AI and TinyML](/education/edge-ai-tinyml/) course runs machine learning models on microcontrollers: detecting unusual sensor data, classifying sound, and running TensorFlow Lite models on Cortex-M devices. Every such model needs the sensor data that you now know how to collect.
   </Card>
 </CardGrid>
 

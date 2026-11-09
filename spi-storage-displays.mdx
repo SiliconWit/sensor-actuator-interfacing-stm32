@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-I2C works well for sensors that send a few bytes at a time, but try pushing pixel data to a color display at 100 kHz and the refresh takes seconds. SPI runs at megahertz, making it the only practical bus for color TFT screens and SD card file I/O on the Blue Pill. The tradeoff is that SPI needs a dedicated chip select line per device, so managing multiple peripherals on the same bus requires careful timing of those selects. In this lesson you will connect an ST7735 color TFT and a microSD card to the same SPI bus, write a display driver from initialization commands to chart rendering, integrate FatFS for CSV logging, and build a portable data logger that shows live readings on screen while recording everything to the card. #STM32 #SPI #DataLogger
+One picture on a small color screen is about 41,000 bytes. On I2C at 100 kHz that takes almost 4 seconds, far too slow for a live chart. SPI is a bus that runs at millions of bits a second, so it is the usual choice for color screens and SD cards. The price is one extra wire for each device, a chip select, and a new kind of fault: if two devices are selected at once, or one runs at the wrong speed, the screen shows noise or a file is damaged. In this lesson you connect an ST7735 color screen and a microSD card to one SPI bus and build a data logger that draws a live chart and writes every reading to a file a PC can open. #STM32 #SPI #DataLogger
 
 ## What We Are Building
 
 <Card title="Portable Data Logger with Color TFT Display" icon="star">
-A handheld data logger that reads an analog sensor (potentiometer simulating a sensor) through the ADC, plots a scrolling line chart on an ST7735 color TFT display, and writes timestamped CSV records to a microSD card. A push button toggles between the live chart view and a statistics screen showing sample count, minimum, maximum, and average values read back from the file. A status LED blinks during SD write operations.
+A data logger that reads an analog value through the ADC (a potentiometer stands in for a sensor), draws it as a moving line chart on an ST7735 color TFT screen, and writes each reading with its time to a microSD card as CSV, plain text with commas, which any spreadsheet opens. A push button changes between the live chart and a screen of statistics read back from the file. An LED lights during each write to the card.
 </Card>
 
 **Project specifications:**
@@ -50,46 +50,45 @@ A handheld data logger that reads an analog sensor (potentiometer simulating a s
 
 | Component | Quantity | Notes |
 |-----------|----------|-------|
-| Blue Pill (STM32F103C8T6) | 1 | From previous lessons |
-| ST-Link V2 clone | 1 | From previous lessons |
+| Blue Pill (STM32F103C8T6) | 1 | Same board as the GPIO lesson |
+| ST-Link V2 clone | 1 | Same as the GPIO lesson |
 | ST7735 TFT display (1.8", SPI) | 1 | 8-pin module: VCC, GND, CS, RESET, DC, SDA, SCK, LED |
 | microSD card module | 1 | SPI interface with 3.3V regulator |
 | microSD card | 1 | Any capacity, formatted FAT32 |
 | Potentiometer (10K) | 1 | Simulates analog sensor input |
 | Push button | 1 | View toggle |
 | LED + 330 ohm resistor | 1 | SD write indicator |
-| Breadboard + jumper wires | 1 set | From previous lessons |
+| Breadboard + jumper wires | 1 set | Same as the GPIO lesson |
 
 ## SPI Protocol Fundamentals
 
 <InArticleAd />
 
 
-SPI uses four signals for full-duplex communication. The master generates the clock and selects which slave to talk to:
+SPI (Serial Peripheral Interface) is fast because it is simple: no addresses, no acknowledge bits, and a separate wire for each direction. The master (the STM32) makes the clock. A device takes part only while its chip select (CS) line is low.
 
 ```text
- SPI Full-Duplex Transfer
- Master (STM32)        Slave (ST7735/SD)
+ Master (STM32)        Slave (ST7735 or SD card)
  ┌──────────┐          ┌──────────┐
  │    MOSI  ├─────────>│ DI       │
  │    MISO  │<─────────┤ DO       │
  │    SCK   ├─────────>│ CLK      │
  │    CS    ├─────────>│ CS (low) │
  └──────────┘          └──────────┘
-  Data shifts out on MOSI while
-  data shifts in on MISO (same clock)
 ```
+
+On every clock pulse one bit moves from master to slave on MOSI, and at the same moment one bit moves from slave to master on MISO. So a transfer is always an exchange, called full-duplex: to read a byte the master must send one (usually 0xFF), and when it sends a byte it also receives one, which it often ignores.
 
 | Signal | Direction | Function |
 |--------|-----------|----------|
 | SCK | Master to slave | Serial clock |
 | MOSI | Master to slave | Master Out, Slave In (data to slave) |
-| MISO | Slave to master | Master In, Slave Out (data from master) |
+| MISO | Slave to master | Master In, Slave Out (data from slave) |
 | CS | Master to slave | Chip Select (active low, one per device) |
 
 ### Clock Polarity and Phase
 
-SPI has four operating modes defined by two parameters:
+The two sides must agree on two things: the level of the clock when nothing is sent (CPOL, the polarity), and which clock edge is used to read a bit (CPHA, the phase). If they disagree, bits are read at the wrong moment and the bytes look like noise. The two choices give four modes:
 
 | Mode | CPOL | CPHA | Clock Idle | Data Sampled |
 |------|------|------|------------|-------------|
@@ -98,29 +97,24 @@ SPI has four operating modes defined by two parameters:
 | 2 | 1 | 0 | High | Falling edge |
 | 3 | 1 | 1 | High | Rising edge |
 
-Both the ST7735 and SD cards use Mode 0 (CPOL=0, CPHA=0). When two devices share a bus but need different modes, you must reconfigure the SPI peripheral before switching. In our case both use Mode 0, so no reconfiguration is needed.
+The ST7735 and SD cards both use Mode 0 (CPOL=0, CPHA=0), so this project sets the mode once. Devices with different modes can share a bus, but the program must change the mode before it selects each one.
 
 ### Multiple Devices on One Bus
 
-MOSI, MISO, and SCK are shared between all devices. Each device gets its own CS pin, controlled by software. The protocol is simple: pull one CS low to talk to that device, keep all others high. Never have two CS lines low at the same time.
+All devices share MOSI, MISO and SCK. Each has its own CS pin, an ordinary output. Pull one CS low to talk to that device and keep the others high. A device whose CS is high ignores the clock and lets go of MISO. If two CS lines are low at once, both devices take the same bytes as their own, and both drive MISO.
 
 ```text
- SPI Bus: Two Devices, Shared Lines
-                  STM32 Blue Pill
-                  ┌──────────────┐
- ┌─────────┐     │ PA5 (SCK)────┼────┬───── SCK
- │ ST7735  │     │ PA7 (MOSI)───┼────┼───── MOSI
- │ TFT     │<────┤ PA6 (MISO)───┼────┼───── MISO
- │ Display │  CS │ PB0 (CS_TFT)─┼──┐ │
- └─────────┘     │              │  │ │
-                  │              │  │ │
- ┌─────────┐     │              │  │ │
- │ microSD │<────┤ PA4 (CS_SD)──┼──┼─┘
- │ Card    │  CS │              │  │
- │ Module  │     │              │  │
- └─────────┘     └──────────────┘  │
-                 Only one CS low   │
-                 at a time!        GND
+ ST7735 TFT        STM32 Blue Pill         microSD module
+ ┌─────────┐       ┌───────────────┐       ┌─────────┐
+ │     SCK │◄──────┤ PA5   SCK     ├──────►│ SCK     │
+ │     SDA │◄──────┤ PA7   MOSI    ├──────►│ MOSI    │
+ │         │       │ PA6   MISO    │◄──────┤ MISO    │
+ │      CS │◄──────┤ PB0     PB12  ├──────►│ CS      │
+ └─────────┘       └───────────────┘       └─────────┘
+
+ SCK and MOSI go to both devices.
+ MISO comes from the SD card only.
+ Only one CS low at a time!
 ```
 
 ## Wiring
@@ -146,7 +140,7 @@ MOSI, MISO, and SCK are shared between all devices. Each device gets its own CS 
 The TFT backlight (LED pin) connects to 3.3V through a 100 ohm resistor, or directly to 3.3V if the module has an onboard resistor. Most modules do.
 
 :::caution[SD card module voltage]
-Some microSD modules are designed for 5V Arduino boards and have onboard regulators and level shifters. If yours has a 3.3V regulator, you can power it from 3.3V directly, but check that the level shifters do not attenuate the 3.3V SPI signals. Modules labeled "3.3V/5V compatible" work best with the Blue Pill.
+An SD card is a 3.3V device. Many microSD modules are made for 5V boards and carry level shifters (circuits that change 5V signals to 3.3V). With the 3.3V signals of the Blue Pill, some of these do not pass a clean high level. Modules labeled "3.3V/5V compatible" work best.
 :::
 
 ## CubeMX Configuration
@@ -157,7 +151,7 @@ Some microSD modules are designed for 5V Arduino boards and have onboard regulat
 <Steps>
 1. **Create a new project** for STM32F103C8Tx in STM32CubeIDE. Set the debug interface to Serial Wire (SYS category).
 
-2. **Configure SPI1.** Mode: Full-Duplex Master. Parameter Settings: Prescaler = 4 (gives 18 MHz from 72 MHz APB2), Data Size = 8 Bits, First Bit = MSB, CPOL = Low, CPHA = 1 Edge, NSS = Software. The NSS software setting means we control chip select with GPIO.
+2. **Configure SPI1.** Mode: Full-Duplex Master. Parameter Settings: Prescaler = 4 (the 72 MHz bus clock divided by 4 gives 18 MHz), Data Size = 8 Bits, First Bit = MSB (the highest bit of each byte goes first), CPOL = Low, CPHA = 1 Edge (together these are Mode 0), NSS = Software. NSS is ST's name for chip select. Software means the program drives the CS pins as GPIO outputs.
 
 3. **Configure GPIO outputs.** Set PB0 (TFT_CS), PB1 (TFT_DC), PB10 (TFT_RST), PB12 (SD_CS) as GPIO_Output, push-pull, no pull-up, high speed. Set initial output level to High for all CS pins.
 
@@ -167,7 +161,7 @@ Some microSD modules are designed for 5V Arduino boards and have onboard regulat
 
 6. **Configure LED.** Set PC13 as GPIO_Output (the onboard LED is active low on most Blue Pill boards).
 
-7. **Enable FatFS middleware.** In the Middleware category, enable FATFS and select "User-defined" as the SD interface. This generates the FatFS source files and the diskio.c template where you implement the low-level SPI read/write functions.
+7. **Enable FatFS.** FatFS is a free library for the FAT file system, the format a PC uses on SD cards. In the Middleware category, enable FATFS and select "User-defined". CubeMX adds the library and an empty file, `user_diskio.c`, for the functions that reach the card over SPI.
 
 8. **Generate code** and open main.c.
 </Steps>
@@ -177,7 +171,7 @@ Some microSD modules are designed for 5V Arduino boards and have onboard regulat
 <InArticleAd />
 
 
-The ST7735 uses a command/data protocol layered on top of SPI. The DC (Data/Command) pin tells the display whether the byte being sent is a command or pixel data. DC low means command, DC high means data.
+SPI only moves bytes. It does not say what a byte means. The ST7735 must know whether a byte is a command (such as "switch on") or data (such as the color of a pixel). An extra pin, DC (data/command), tells it: DC low means command, DC high means data.
 
 ### Pin Control Macros and SPI Helpers
 
@@ -223,7 +217,7 @@ static void tft_data8(uint8_t val) {
 
 ### Initialization Sequence
 
-The ST7735 requires a specific startup sequence: hardware reset, software reset, exit sleep mode, set color format, then turn on the display.
+After power-on the display is asleep. It must be woken in a fixed order, with a pause after each step: hardware reset, software reset, leave sleep mode, set the color format, switch on.
 
 ```c title="main.c"
 void tft_init(void) {
@@ -256,7 +250,9 @@ void tft_init(void) {
 
 ### Drawing Functions
 
-The ST7735 uses a window-based drawing model. You set a rectangular region (column start/end, row start/end), then stream pixel data into that window. Colors use RGB565 format: 5 bits red, 6 bits green, 5 bits blue, packed into 16 bits.
+You do not send the position of every pixel. You first name a rectangle on the screen, called a window (first and last column, first and last row). Then you send colors only, and the display fills the window left to right, top to bottom.
+
+A color is 16 bits, in a format called RGB565: 5 bits of red, 6 of green and 5 of blue. So each pixel is 2 bytes, and the full screen is 128 × 160 × 2 = 40,960 bytes. At 18 MHz that takes about 18 ms.
 
 ```c title="main.c"
 void tft_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {
@@ -281,10 +277,16 @@ void tft_draw_pixel(uint16_t x, uint16_t y, uint16_t color) {
 
 void tft_fill_rect(uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color) {
     tft_set_window(x, y, x + w - 1, y + h - 1);
-    uint8_t hi = color >> 8, lo = color & 0xFF;
+    uint8_t buf[64];                            /* 32 pixels per SPI call */
+    for (int i = 0; i < 64; i += 2) { buf[i] = color >> 8; buf[i + 1] = color & 0xFF; }
+    uint32_t remaining = (uint32_t)w * h * 2;   /* bytes still to send */
     TFT_DC_DATA();
     TFT_CS_LOW();
-    for (uint32_t i = 0; i < (uint32_t)w * h; i++) { spi_tx(&hi, 1); spi_tx(&lo, 1); }
+    while (remaining > 0) {
+        uint16_t n = (remaining > 64) ? 64 : (uint16_t)remaining;
+        spi_tx(buf, n);
+        remaining -= n;
+    }
     TFT_CS_HIGH();
 }
 
@@ -293,24 +295,62 @@ void tft_fill_screen(uint16_t color) { tft_fill_rect(0, 0, TFT_WIDTH, TFT_HEIGHT
 
 ### Simple Text Rendering
 
-For a data logger, you need numbers on screen. A minimal 5x7 font stored as bitmaps handles digits, period, minus, and space. Each character is 5 columns of 7 pixels, stored as one byte per column (bit 0 = top row).
+The display has no letters inside it. The program must draw each character pixel by pixel from a table, called a font. This small font covers digits, punctuation and capital letters (ASCII space to Z). Each character is 5 columns of 7 pixels, one byte per column (bit 0 is the top row).
 
 ```c title="main.c"
+/* Index = char - ' ' (ASCII space to Z) */
 static const uint8_t font5x7[][5] = {
-    {0x3E,0x51,0x49,0x45,0x3E}, /* 0 */ {0x00,0x42,0x7F,0x40,0x00}, /* 1 */
-    {0x42,0x61,0x51,0x49,0x46}, /* 2 */ {0x21,0x41,0x45,0x4B,0x31}, /* 3 */
-    {0x18,0x14,0x12,0x7F,0x10}, /* 4 */ {0x27,0x45,0x45,0x45,0x39}, /* 5 */
-    {0x3C,0x4A,0x49,0x49,0x30}, /* 6 */ {0x01,0x71,0x09,0x05,0x03}, /* 7 */
-    {0x36,0x49,0x49,0x49,0x36}, /* 8 */ {0x06,0x49,0x49,0x29,0x1E}, /* 9 */
-    {0x00,0x60,0x60,0x00,0x00}, /* . */  {0x08,0x08,0x08,0x08,0x08}, /* - */
-    {0x00,0x00,0x00,0x00,0x00}, /* space */
+    {0x00,0x00,0x00,0x00,0x00}, /*   (space, index 0) */
+    {0x00,0x00,0x5F,0x00,0x00}, /* ! */
+    {0x00,0x07,0x00,0x07,0x00}, /* " */
+    {0x14,0x7F,0x14,0x7F,0x14}, /* # */
+    {0x24,0x2A,0x7F,0x2A,0x12}, /* $ */
+    {0x23,0x13,0x08,0x64,0x62}, /* % */
+    {0x36,0x49,0x56,0x20,0x50}, /* & */
+    {0x00,0x00,0x07,0x00,0x00}, /* ' */
+    {0x00,0x1C,0x22,0x41,0x00}, /* ( */
+    {0x00,0x41,0x22,0x1C,0x00}, /* ) */
+    {0x14,0x08,0x3E,0x08,0x14}, /* * */
+    {0x08,0x08,0x3E,0x08,0x08}, /* + */
+    {0x00,0x50,0x30,0x00,0x00}, /* , */
+    {0x08,0x08,0x08,0x08,0x08}, /* - */
+    {0x00,0x60,0x60,0x00,0x00}, /* . */
+    {0x20,0x10,0x08,0x04,0x02}, /* / */
+    {0x3E,0x51,0x49,0x45,0x3E}, /* 0 */
+    {0x00,0x42,0x7F,0x40,0x00}, /* 1 */
+    {0x42,0x61,0x51,0x49,0x46}, /* 2 */
+    {0x21,0x41,0x45,0x4B,0x31}, /* 3 */
+    {0x18,0x14,0x12,0x7F,0x10}, /* 4 */
+    {0x27,0x45,0x45,0x45,0x39}, /* 5 */
+    {0x3C,0x4A,0x49,0x49,0x30}, /* 6 */
+    {0x01,0x71,0x09,0x05,0x03}, /* 7 */
+    {0x36,0x49,0x49,0x49,0x36}, /* 8 */
+    {0x06,0x49,0x49,0x29,0x1E}, /* 9 */
+    {0x00,0x36,0x36,0x00,0x00}, /* : */
+    {0x00,0x56,0x36,0x00,0x00}, /* ; */
+    {0x08,0x14,0x22,0x41,0x00}, /* < */
+    {0x14,0x14,0x14,0x14,0x14}, /* = */
+    {0x00,0x41,0x22,0x14,0x08}, /* > */
+    {0x02,0x01,0x51,0x09,0x06}, /* ? */
+    {0x3E,0x41,0x5D,0x55,0x1E}, /* @ */
+    {0x7E,0x11,0x11,0x11,0x7E}, /* A */  {0x7F,0x49,0x49,0x49,0x36}, /* B */
+    {0x3E,0x41,0x41,0x41,0x22}, /* C */  {0x7F,0x41,0x41,0x22,0x1C}, /* D */
+    {0x7F,0x49,0x49,0x49,0x41}, /* E */  {0x7F,0x09,0x09,0x09,0x01}, /* F */
+    {0x3E,0x41,0x49,0x49,0x7A}, /* G */  {0x7F,0x08,0x08,0x08,0x7F}, /* H */
+    {0x00,0x41,0x7F,0x41,0x00}, /* I */  {0x20,0x40,0x41,0x3F,0x01}, /* J */
+    {0x7F,0x08,0x14,0x22,0x41}, /* K */  {0x7F,0x40,0x40,0x40,0x40}, /* L */
+    {0x7F,0x02,0x0C,0x02,0x7F}, /* M */  {0x7F,0x04,0x08,0x10,0x7F}, /* N */
+    {0x3E,0x41,0x41,0x41,0x3E}, /* O */  {0x7F,0x09,0x09,0x09,0x06}, /* P */
+    {0x3E,0x41,0x51,0x21,0x5E}, /* Q */  {0x7F,0x09,0x19,0x29,0x46}, /* R */
+    {0x26,0x49,0x49,0x49,0x32}, /* S */  {0x01,0x01,0x7F,0x01,0x01}, /* T */
+    {0x3F,0x40,0x40,0x40,0x3F}, /* U */  {0x1F,0x20,0x40,0x20,0x1F}, /* V */
+    {0x3F,0x40,0x38,0x40,0x3F}, /* W */  {0x63,0x14,0x08,0x14,0x63}, /* X */
+    {0x07,0x08,0x70,0x08,0x07}, /* Y */  {0x61,0x51,0x49,0x45,0x43}, /* Z */
 };
 
 static int font_index(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c == '.') return 10;
-    if (c == '-') return 11;
-    return 12;
+    if (c >= ' ' && c <= 'Z') return c - ' ';
+    return 0;   /* Anything else is drawn as a space */
 }
 
 void tft_draw_char(uint16_t x, uint16_t y, char c, uint16_t color, uint16_t bg) {
@@ -329,7 +369,7 @@ void tft_draw_string(uint16_t x, uint16_t y, const char *str, uint16_t color, ui
 
 ### Drawing a Scrolling Line Chart
 
-The chart occupies the lower portion of the display. New values enter from the right and old values scroll left. The draw function connects adjacent points with a simple vertical interpolation to produce smooth lines.
+The chart fills the lower part of the screen. The last 128 values are kept in an array, one for each column. When the array is full, every value moves one place to the left and the new value goes in at the right. Between two neighboring points the function draws the pixels in between, so the line has no gaps.
 
 ```c title="main.c"
 #define CHART_Y      40
@@ -381,11 +421,14 @@ void tft_draw_chart(uint16_t new_val) {
 <InArticleAd />
 
 
-The SD card communicates over SPI using a command/response protocol. In SPI mode, the SD card uses only CS, SCK, MOSI (DI), and MISO (DO). CubeMX generates the FatFS middleware, but you must implement the low-level disk I/O functions in `user_diskio.c` (or `diskio.c`, depending on your CubeMX version).
+Writing a file takes two layers of software:
+
+- The lower layer talks to the card. A card stores numbered blocks of 512 bytes and knows nothing about files. The master sends a command, the card answers, and a block is read or written. You write this layer in `user_diskio.c`.
+- The upper layer is FatFS. It knows how files are arranged in those blocks, and it calls your lower layer.
 
 ### SPI Speed Switching
 
-SD cards require a slow clock (400 kHz or below) during initialization and can run faster afterward. We adjust the SPI prescaler dynamically:
+A card that has just received power accepts a clock of 400 kHz at most. Once set up, it accepts a faster clock, and the display wants the fastest. So the program changes the SPI prescaler (the divider of the 72 MHz bus clock) before it talks to each device:
 
 ```c title="main.c"
 static void spi_set_slow(void) {
@@ -415,7 +458,15 @@ static void spi_set_display(void) {
 
 ### Low-Level Disk I/O
 
-The FatFS middleware calls functions in `user_diskio.c` to talk to the SD card. The key function is `USER_initialize`, which sends the SD card through its SPI-mode initialization sequence: 80 clock pulses with CS high, CMD0 to enter SPI mode, CMD8 to check the voltage range, then ACMD41 in a loop until the card is ready. After initialization, CMD58 reads the OCR register to determine if the card is standard capacity or SDHC.
+FatFS calls the functions in `user_diskio.c` to reach the card. The most important is `USER_initialize`, which wakes the card in a fixed order:
+
+1. 80 clock pulses with CS high, so the card can start.
+2. CMD0, which puts the card in SPI mode.
+3. CMD8, which checks the supply voltage range.
+4. ACMD41, repeated until the card answers that it is ready.
+5. CMD58, which tells whether the card is standard capacity or high capacity (SDHC).
+
+The helper below sends one command and waits for the answer. It sends 0xFF whenever it only wants to read, because every SPI read is an exchange.
 
 ```c title="user_diskio.c"
 extern SPI_HandleTypeDef hspi1;
@@ -449,15 +500,15 @@ static uint8_t sd_send_cmd(uint8_t cmd, uint32_t arg) {
 }
 ```
 
-The `USER_read` and `USER_write` functions follow the same pattern: select, send command (CMD17 for read, CMD24 for write), transfer the 512-byte data block, then deselect. CubeMX generates the function stubs; you fill in the SPI transfer calls.
+`USER_read` and `USER_write` work the same way: select the card, send the command (CMD17 to read a block, CMD24 to write one), move the 512 bytes, deselect.
 
-:::note[Disk I/O implementation]
-CubeMX generates empty stubs for `USER_initialize`, `USER_read`, `USER_write`, `USER_ioctl`, and `USER_status` in `user_diskio.c`. The `spi_xfer` and `sd_send_cmd` helpers above handle the low-level SPI communication. For a complete SD card implementation, you must fill in these stubs with the SD card initialization sequence (CMD0, CMD8, ACMD41) and block read/write commands (CMD17, CMD24). ST provides example implementations in the STM32Cube firmware packages under `Middlewares/Third_Party/FatFs/src/drivers/`.
+:::note[This lesson does not list the whole card layer]
+CubeMX writes empty functions for `USER_initialize`, `USER_read`, `USER_write`, `USER_ioctl`, and `USER_status`. You must fill them in with the steps above, using the two helpers. ST gives example drivers in the STM32Cube firmware packages under `Middlewares/Third_Party/FatFs/src/drivers/`.
 :::
 
 ### FatFS File Operations
 
-With the disk I/O layer in place, FatFS provides a familiar file API:
+With the card layer in place, FatFS gives the same kind of file functions as a PC: mount the card, open a file, write, close. FatFS collects written data in RAM first, and `f_sync()` forces it onto the card. Without it, a power failure loses the readings since the last sync.
 
 ```c title="main.c"
 #include "fatfs.h"
@@ -503,7 +554,7 @@ void sd_close_log(void) {
 
 ### Reading File Statistics
 
-When the user presses the button to view statistics, the firmware reopens the CSV file, scans all records, and computes min, max, average, and sample count. The function opens the file read-only, skips the header line, then parses the ADC_Raw field from each row:
+When the button asks for statistics, the function opens the CSV file for reading, skips the header line, and takes the third field (ADC_Raw) from every row. From these it finds the minimum, the maximum, the average and the number of samples:
 
 ```c title="main.c"
 typedef struct {
@@ -543,7 +594,7 @@ log_stats_t sd_read_stats(void) {
 <InArticleAd />
 
 
-The main loop ties everything together: sample ADC, update display, log to SD, and handle the button press for view switching.
+Ten times a second the main loop reads the ADC, writes the sample to the card, and draws the chart. Follow the calls to `spi_set_fast()` and `spi_set_display()`: the bus speed changes each time the program changes device.
 
 ```c title="main.c"
 #include <stdio.h>
@@ -652,15 +703,14 @@ int main(void) {
   - Core/
     - Inc/
       - main.h
-      - fatfs.h
     - Src/
       - main.c
-      - user_diskio.c
   - FATFS/
     - Target/
       - user_diskio.c
     - App/
       - fatfs.c
+      - fatfs.h
   - Drivers/
     - STM32F1xx_HAL_Driver/
     - CMSIS/
@@ -672,14 +722,16 @@ int main(void) {
 <InArticleAd />
 
 
+Test one device at a time. On a shared bus, a fault in one device looks like a fault in the other.
+
 <Steps>
-1. **Test the TFT display first.** Comment out all SD card code. Flash the firmware and verify that the display initializes and shows the "SENSOR LOG" label with a voltage reading. Turn the potentiometer and confirm the chart scrolls.
+1. **Test the display alone.** Comment out all SD card code. Flash the program. The screen shows "SENSOR LOG" and a voltage. Turn the potentiometer and watch the chart move.
 
-2. **Test the SD card separately.** Comment out the TFT code. Mount the SD card, write a test file with `f_puts`, then remove the card and check the file on a PC. If mounting fails, check wiring (especially MISO), verify the card is formatted FAT32, and confirm the SPI prescaler is set to 256 during initialization.
+2. **Test the SD card alone.** Comment out the display code. Mount the card, write a test file with `f_puts`, then read the card on a PC. If the mount fails, check the wiring (MISO first), the FAT32 format, and that the prescaler is 256 while the card is set up.
 
-3. **Combine both devices.** Enable all code. The key thing to verify is that chip select management works: the TFT does not glitch when the SD card is being accessed, and vice versa. Watch the status LED to confirm SD writes are happening.
+3. **Use both devices.** Enable all code. The display must show no stray pixels while the card is written, and the file must be correct. The LED shows each write to the card.
 
-4. **Test view switching.** Press the button to toggle to the statistics view. Confirm the sample count, min, max, and average values are reasonable. Switch back to live view and verify the chart resumes.
+4. **Test the button.** Press it to see the statistics, and check that they are reasonable. Press again and the chart continues.
 </Steps>
 
 ## Production Notes
@@ -688,16 +740,16 @@ int main(void) {
 
 
 :::tip[SPI speed limits]
-The ST7735 datasheet allows up to 15.15 MHz write clock, but most 1.8" modules work fine at 18 MHz. The SD card is more conservative: many cards fail above 10 MHz in SPI mode. The 4.5 MHz we use here is safe for all cards. In production, test your specific card brand at higher speeds and fall back if errors occur.
+The ST7735 datasheet allows a write clock up to 15.15 MHz, but most 1.8" modules work at 18 MHz. Many SD cards fail above 10 MHz in SPI mode, and 4.5 MHz is safe for all of them.
 :::
 
-**Level shifting.** If your SD card module has a 5V level shifter (common on Arduino-targeted modules), the 3.3V signals from the Blue Pill may not reach the logic high threshold. Either use a 3.3V native module or bypass the level shifter.
+**Level shifters.** If the SD module has a 5V level shifter, the 3.3V signals of the Blue Pill may not reach its high level. Use a 3.3V module or bypass the level shifter.
 
-**Wear leveling.** SD cards have internal wear leveling, but writing to the same file every 100 ms will eventually wear out the card. For long-term deployments, buffer multiple samples in RAM and write in larger blocks less frequently. Writing 512 bytes (one sector) at a time is most efficient.
+**Card wear.** A card spreads its writes over its memory, but a write every 100 ms still wears it early. For a logger that runs for months, collect samples in RAM and write them in blocks of 512 bytes (one card sector), less often.
 
-**Power consumption.** The SD card draws 50 to 100 mA during writes. The TFT backlight draws another 20 to 40 mA. Make sure your 3.3V regulator can handle the combined load. The Blue Pill's onboard regulator is rated for about 300 mA, which is adequate.
+**Supply current.** The SD card draws 50 to 100 mA while it writes and the backlight draws 20 to 40 mA. The regulator on the Blue Pill gives about 300 mA, which is enough.
 
-**Decoupling.** Add a 100 uF electrolytic capacitor across the SD card module power pins. SD cards create current spikes during sector writes that can momentarily drop the supply voltage and cause SPI errors.
+**Supply capacitor.** Put a 100 uF capacitor across the power pins of the SD module. A card draws short pulses of current when it writes, and they can pull the supply down and cause SPI errors.
 
 <SensorActuatorInterfacingStm32Comments />
 

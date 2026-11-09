@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Motors, servos, and buzzers all need precisely timed electrical signals to function correctly. The STM32's hardware timers generate those signals autonomously, freeing the CPU to handle sensor reads, communication, and logic. In this lesson you will configure multiple timer channels for PWM output, drive servos to exact angles, control DC motor speed through an H-bridge, play tones on a passive buzzer, and measure external signal frequencies with input capture. Two potentiometers tie it all together: one controls pan, the other controls tilt, and a button toggles the DC motor with a smooth speed ramp. #STM32 #PWM #MotorControl
+A servo that trembles when it should hold still. A motor that jumps to full speed and resets the board. A tone that stops everything else while it plays. All three happen when a program makes timing signals by switching a pin in a loop, because any other work in the loop moves the edges. A hardware timer is a counter inside the chip that makes these signals by itself, exact to a microsecond, while the program does other work. In this lesson you set up timers to hold two servos at exact angles, set the speed of a DC motor, play tones on a buzzer, and measure the frequency of a signal. #STM32 #PWM #MotorControl
 
 ## What We Are Building
 
 <Card title="Servo Pan-Tilt Mount with DC Motor Speed Control" icon="star">
-A two-axis servo mount where potentiometer 1 controls the pan servo (0 to 180 degrees) and potentiometer 2 controls the tilt servo (0 to 180 degrees). A push button toggles a DC motor on and off with a gradual speed ramp through an L298N H-bridge. When either servo reaches its travel limit (0 or 180 degrees), a passive buzzer plays a short warning tone. All PWM generation runs in timer hardware with minimal CPU overhead.
+A mount with two servos. Potentiometer 1 turns the pan servo (left and right) and potentiometer 2 turns the tilt servo (up and down), each from 0 to 180 degrees. A push button starts and stops a DC motor through an L298N driver board, and the speed rises and falls gradually. When a servo reaches the end of its travel, a buzzer gives a short tone.
 </Card>
 
 **Project specifications:**
@@ -68,25 +68,43 @@ A two-axis servo mount where potentiometer 1 controls the pan servo (0 to 180 de
 <InArticleAd />
 
 
-The STM32F103 timers generate PWM by comparing a free-running counter against a threshold value. The counter counts from 0 up to the auto-reload register (ARR), then resets. On each count, the hardware compares the counter against the capture/compare register (CCR) for each channel and sets the output pin high or low accordingly.
+A digital pin has two levels, on and off. PWM (pulse width modulation) gets values in between by switching the pin very fast and changing how long it stays on in each cycle. Two numbers describe the signal:
 
-**Key registers for PWM:**
+- the period, the time of one full cycle (its inverse is the frequency)
+- the duty cycle, the part of the period that the pin is high, in percent
+
+A timer makes the signal with a counter and two stored numbers. The counter counts up from 0. When it reaches the number ARR it returns to 0, so ARR sets the period. The pin is high while the count is below the number CCR, so CCR sets the pulse width.
+
+```text
+ count
+  ARR ┤    ╱│    ╱│    ╱│
+      │   ╱ │   ╱ │   ╱ │
+  CCR ┤┄┄╱┄┄│┄┄╱┄┄│┄┄╱┄┄│┄
+      │ ╱   │ ╱   │ ╱   │
+    0 └╱────┴╱────┴╱────┴──► time
+       ┌─┐   ┌─┐   ┌─┐
+ pin  ─┘ └───┘ └───┘ └──
+      high while count is below CCR
+```
+
+The numbers live in registers, the control words of the timer:
 
 | Register | Purpose |
 |----------|---------|
-| PSC | Prescaler: divides the 72 MHz timer clock. Counter clock = 72 MHz / (PSC + 1) |
-| ARR | Auto-reload: the counter counts from 0 to ARR, then resets. Period = (ARR + 1) / counter_clock |
-| CCRx | Capture/compare for channel x: sets the duty cycle threshold |
-| CCMR1/2 | Output compare mode selection per channel |
-| CCER | Channel enable and polarity |
+| PSC | Prescaler: slows the 72 MHz timer clock. Counter clock = 72 MHz / (PSC + 1) |
+| ARR | Auto-reload: the counter counts from 0 to ARR, then returns to 0. Period = (ARR + 1) / counter clock |
+| CCRx | Capture/compare for channel x: the pulse ends when the count reaches it |
+| CCMR1/2, CCER | Mode, enable and polarity of each channel. CubeMX sets them |
+
+One timer has one counter and up to four channels. So the channels of a timer share the period, and each has its own pulse width.
 
 ### PWM Mode 1 vs Mode 2
 
-In **PWM mode 1**, the output is high when the counter is less than CCR and low otherwise. In **PWM mode 2**, the polarity is inverted: low when counter is less than CCR, high otherwise. For servos and motor drivers that expect active-high signals, PWM mode 1 is the standard choice.
+In **PWM mode 1** the output is high while the count is below CCR, as in the drawing. **PWM mode 2** is the opposite: low while the count is below CCR. Servos and motor drivers expect a high pulse, so this lesson uses mode 1.
 
 ### Prescaler and ARR Calculation
 
-For a 50 Hz servo signal (20 ms period) with 1 microsecond resolution:
+A servo needs a 50 Hz signal (20 ms period). Choose the prescaler so that one count is 1 microsecond. Then every number in the timer is a time in microseconds:
 
 | Parameter | Calculation | Value |
 |-----------|-------------|-------|
@@ -98,28 +116,13 @@ For a 50 Hz servo signal (20 ms period) with 1 microsecond resolution:
 | CCR for 90 degrees | 1.5 ms / 1 us | 1500 |
 | CCR for 180 degrees | 2.5 ms / 1 us | 2500 |
 
-```text
- Servo PWM Signal (50 Hz, 20 ms period)
- 0 deg:  0.5ms       180 deg:  2.5ms
- ┌──┐                 ┌──────────┐
- │  │                 │          │
- │  └────────────     │          └────
- |<-- 20 ms --->|     |<-- 20 ms --->|
+PSC and ARR are one less than the number you want, because the counter starts at 0: a count from 0 to 19999 has 20000 steps.
 
- L298N H-Bridge Motor Control
- ┌────────────────────────────────┐
- │         L298N Module           │
- │  IN1 ──> Motor direction A     │
- │  IN2 ──> Motor direction B     │
- │  ENA ──> PWM speed control     │
- │          ┌───────────┐        │
- │  Motor ──┤ H-Bridge  ├── Motor│
- │  (+)     │ IN1  IN2  │  (-)  │
- │          │ H    L =FWD│       │
- │          │ L    H =REV│       │
- │          │ L    L =STOP│      │
- │          └───────────┘        │
- └────────────────────────────────┘
+```text
+ 0 degrees: 0.5 ms pulse     180 degrees: 2.5 ms pulse
+ ┌─┐                         ┌─────────┐
+ ┘ └────────────────         ┘         └────────
+ |<---- 20 ms ---->|         |<---- 20 ms ---->|
 ```
 
 ## CubeMX Timer Configuration
@@ -127,7 +130,7 @@ For a 50 Hz servo signal (20 ms period) with 1 microsecond resolution:
 <InArticleAd />
 
 
-Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the peripherals in the CubeMX graphical editor.
+Create a new project for the STM32F103C8Tx, as in the GPIO lesson, with the 72 MHz clock. Then set up the timers, the ADC and the pins.
 
 ### TIM2 Setup (Servos)
 
@@ -138,7 +141,7 @@ Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the
 
 3. For Channel 1 and Channel 2, set Mode to "PWM mode 1", Pulse (initial CCR) to **1500** (90 degrees center), and CH Polarity to "High".
 
-4. Enable auto-reload preload (ARPE) under Counter Settings. This ensures ARR changes take effect at the next update event rather than mid-cycle.
+4. Enable auto-reload preload (ARPE) under Counter Settings. Then a new ARR value waits until the counter returns to 0, so no cycle is cut short.
 </Steps>
 
 ### TIM3 Setup (Motor PWM and Buzzer)
@@ -146,9 +149,9 @@ Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the
 <Steps>
 1. Set TIM3 Channel 1 to "PWM Generation CH1" (PA6, motor speed) and Channel 2 to "PWM Generation CH2" (PA7, buzzer).
 
-2. For the motor PWM on Channel 1: Prescaler = **71**, Counter Period = **999**. This gives a 1 kHz PWM with 0.1% duty cycle resolution (1000 steps from 0 to 999). CCR range: 0 (stopped) to 999 (full speed).
+2. For the motor PWM on Channel 1: Prescaler = **71**, Counter Period = **999**. The period is 1000 counts of 1 us, so the frequency is 1 kHz and the duty cycle has 1000 steps of 0.1%. CCR goes from 0 (stopped) to 999 (full speed).
 
-3. For the buzzer on Channel 2: the buzzer shares the same timer base, so both channels have the same frequency initially. To change the buzzer frequency for tones, you will modify TIM3 ARR dynamically in code. Set initial Pulse to **0** (buzzer off).
+3. The buzzer on Channel 2 uses the same counter, so it starts with the same 1 kHz. The code changes the TIM3 ARR to play other tones. Set the initial Pulse to **0** (buzzer off).
 
 4. Set both channels to PWM mode 1 with High polarity.
 </Steps>
@@ -160,7 +163,7 @@ Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the
 
 2. In the rank configuration, set Rank 1 to Channel 2 (pan pot) and Rank 2 to Channel 3 (tilt pot). Set sampling time to 71.5 cycles for both (good balance of speed and accuracy).
 
-3. Enable "Continuous Conversion Mode" and "Scan Conversion Mode". Disable DMA for now; we will poll the values in the main loop.
+3. Enable "Continuous Conversion Mode" and "Scan Conversion Mode". In the DMA Settings tab, add ADC1 with Mode **Circular** and Data Width **Half Word**, as in the ADC lesson. The ADC has one result register, so without DMA each result would overwrite the one before it.
 </Steps>
 
 ### GPIO Setup
@@ -179,23 +182,20 @@ Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the
 
 
 ```text
- Pan-Tilt + Motor Control Wiring
- ┌──────────────┐
- │  Blue Pill   │
- │              │
- │  PA0 (TIM2)─┼──── Pan Servo (SG90)
- │  PA1 (TIM2)─┼──── Tilt Servo (SG90)
- │              │
- │  PA2 (ADC) ─┼──── Pot 1 (pan knob)
- │  PA3 (ADC) ─┼──── Pot 2 (tilt knob)
- │              │     ┌──────────┐
- │  PA6 (TIM3)─┼────>│L298N ENA │
- │  PB0 ───────┼────>│  IN1     ├── Motor
- │  PB1 ───────┼────>│  IN2     ├── (+/-)
- │              │     │  12V in  │
- │  PA7 (TIM3)─┼──── │Buzzer    │
- │  PB10 ──────┼──┤BTN├ GND     │
- └──────────────┘     └──────────┘
+ ┌─────────────┐
+ │  Blue Pill  │
+ │   PA0 (TIM2)├──── Pan servo signal
+ │   PA1 (TIM2)├──── Tilt servo signal
+ │   PA2 (ADC) ├──── Pot 1 wiper (pan)
+ │   PA3 (ADC) ├──── Pot 2 wiper (tilt)
+ │             │     ┌───────────┐
+ │   PA6 (TIM3)├────►│ ENA       │
+ │   PB0       ├────►│ IN1 L298N ├── Motor
+ │   PB1       ├────►│ IN2       ├── Motor
+ │             │     └───────────┘
+ │   PA7 (TIM3)├──── Buzzer + (other pin to GND)
+ │   PB10      ├──── Button ──── GND
+ └─────────────┘
 ```
 
 | STM32 Pin | Connects To | Function |
@@ -217,7 +217,7 @@ Open STM32CubeIDE, create a new project for the STM32F103C8Tx, and configure the
 | Ext 12V | L298N motor power input (VS) | Motor power (or 5 to 6V for small motors) |
 
 :::caution[Power supply isolation]
-Do not power servos from the Blue Pill's 3.3V regulator. Servo stall current can reach 700 mA, which will brown out the MCU. Use a separate 5V supply for the servos and connect the grounds together. The L298N module has its own voltage regulator; supply motor voltage (6 to 12V) to the VS terminal and the onboard regulator provides 5V logic power.
+Do not power servos from the Blue Pill's 3.3V regulator. A servo that is blocked can draw 700 mA, which pulls the supply down and resets the microcontroller. Use a separate 5V supply for the servos and join its ground to the board ground, or the signal has no return path. The L298N module has its own regulator: give 6 to 12V to its VS terminal and it makes the 5V for its logic.
 :::
 
 ## Servo Motor Control
@@ -225,7 +225,7 @@ Do not power servos from the Blue Pill's 3.3V regulator. Servo stall current can
 <InArticleAd />
 
 
-Standard hobby servos use a 50 Hz PWM signal where the pulse width encodes the target angle. The SG90 accepts:
+A hobby servo holds an angle that you command. It does not read the duty cycle. It measures the width of each pulse in milliseconds, and it expects a pulse about every 20 ms (50 Hz). The SG90 accepts:
 
 | Pulse Width | Angle |
 |-------------|-------|
@@ -235,30 +235,33 @@ Standard hobby servos use a 50 Hz PWM signal where the pulse width encodes the t
 | 2.0 ms (2000 us) | 135 degrees |
 | 2.5 ms (2500 us) | 180 degrees |
 
-The mapping is linear: `pulse_us = 500 + (angle * 2000) / 180`.
+The pulse grows in a straight line with the angle: `pulse_us = 500 + (angle * 2000) / 180`. For 90 degrees: 500 + (90 × 2000) / 180 = 1500 us. With a 1 us count, that number goes directly into CCR.
 
 ## DC Motor with H-Bridge
 
 <InArticleAd />
 
 
-The L298N H-bridge controls motor direction and speed:
+A motor needs far more current than a pin can give, and to reverse it you must swap its two wires. An H-bridge does both. It is four electronic switches around the motor, drawn in the shape of the letter H. Closing one diagonal pair sends current one way through the motor, and the other pair sends it the other way. The L298N takes three signals: IN1 and IN2 choose the direction, and ENA switches the whole bridge on and off.
 
 | IN1 | IN2 | ENA (PWM) | Motor Action |
 |-----|-----|-----------|-------------|
 | HIGH | LOW | PWM duty | Forward at duty% speed |
 | LOW | HIGH | PWM duty | Reverse at duty% speed |
-| LOW | LOW | any | Coast (free spin) |
-| HIGH | HIGH | any | Brake (short circuit motor terminals) |
+| LOW | LOW | HIGH | Brake (both motor terminals connected to GND) |
+| HIGH | HIGH | HIGH | Brake (both motor terminals connected to the supply) |
+| any | any | LOW | Coast (free spin, outputs disabled) |
 
-Speed control: the PWM duty cycle on ENA determines the effective voltage applied to the motor. At 50% duty, the motor receives roughly half the supply voltage (averaged). The 1 kHz PWM frequency on TIM3_CH1 is above the audible range for most motors, reducing whine.
+**Speed.** PWM on ENA switches the motor supply on and off 1000 times a second. The motor is too heavy and too slow to follow each pulse, so it responds to the average: at 50% duty it acts as if it had about half the supply voltage.
+
+The 1 kHz frequency can be heard, so a small motor may whine softly. It suits the L298N, which switches slowly. A frequency above 20 kHz is silent, but this driver then wastes more power as heat.
 
 ## Passive Buzzer Tones
 
 <InArticleAd />
 
 
-A passive buzzer contains no internal oscillator. It produces sound at whatever frequency you drive it. To play a musical note, change the TIM3 period (ARR) to match the note frequency and set the duty cycle to 50% for maximum volume.
+A passive buzzer makes sound at the frequency you drive it with. Here the duty cycle does not matter much and the period is the message: to play a note, set the TIM3 period (ARR) to the period of that note and the duty cycle to 50%, which is loudest. With a 1 MHz counter clock, `ARR = 1000000 / frequency - 1`. For the note A4 (440 Hz) that gives 2272.
 
 | Note | Frequency (Hz) | ARR value (1 MHz clock) |
 |------|----------------|-------------------------|
@@ -274,7 +277,7 @@ A passive buzzer contains no internal oscillator. It produces sound at whatever 
 To play a tone: set `TIM3->ARR` to the note value and `TIM3->CCR2` to ARR/2 (50% duty). To stop: set `TIM3->CCR2` to 0.
 
 :::note
-Since TIM3 is shared between the motor PWM (CH1) and buzzer (CH2), changing ARR affects the motor PWM frequency too. In the complete project code, we use brief buzzer bursts (100 ms) and restore the motor ARR afterward. For a production design, you would use separate timers for motor and buzzer.
+The motor (CH1) and the buzzer (CH2) share the TIM3 counter, so a new ARR also changes the motor period. If the motor CCR stayed the same, its duty cycle would change and the motor would slow down or speed up during each tone. The project code scales the motor CCR for the short tone (100 ms) and puts ARR back afterward. A product would use one timer for the motor and another for the buzzer.
 :::
 
 ## Input Capture
@@ -282,18 +285,20 @@ Since TIM3 is shared between the motor PWM (CH1) and buzzer (CH2), changing ARR 
 <InArticleAd />
 
 
-Timer input capture mode records the counter value when an external signal edge arrives. This lets you measure the period (and thus frequency) of an external signal without software polling. The STM32 latches the counter into the CCR register on the configured edge and optionally triggers an interrupt.
+Input capture is PWM in the other direction: the timer measures a signal that comes in. It works like the lap button of a stopwatch. The counter runs, and at each rising edge on the pin the hardware copies the count into CCR at that instant. The difference between two copies is the period of the signal, in counts.
 
-For this lesson, input capture is demonstrated as a debugging tool: you can measure the actual servo PWM frequency coming out of your own timer to verify the configuration, or measure an external signal from another device.
+In this lesson it is a test tool: connect your own servo output to it and check that the period really is 20 ms.
 
-To configure TIM4_CH1 (PB6) as input capture in CubeMX: set Channel 1 to "Input Capture direct mode", select rising edge, no prescaler, and no filter. Enable the TIM4 capture/compare interrupt in NVIC.
+To set TIM4_CH1 (PB6) as input capture in CubeMX: set Channel 1 to "Input Capture direct mode", rising edge, no input prescaler, no filter. Set the TIM4 Prescaler to **71** (1 us per count) and the Counter Period to **65535**. Enable the TIM4 global interrupt in NVIC.
+
+The counter has 16 bits, so it returns to 0 after 65,536 us. A signal with a longer period, which means a frequency below about 15 Hz, gives a wrong result.
 
 ## Complete Project Code
 
 <InArticleAd />
 
 
-The following code goes into `main.c` inside the CubeIDE-generated project. The CubeMX initialization handles all peripheral setup. This code goes in the user sections that CubeMX preserves during regeneration.
+This code goes into the user sections of the generated `main.c`. The motor does not jump to its speed: every 20 ms `ramp_motor()` moves the duty cycle one small step toward the target, so the current never rises suddenly.
 
 ```c title="main.c"
 /* USER CODE BEGIN Includes */
@@ -327,7 +332,8 @@ static uint16_t motor_target_duty = 700;  /* 70% speed when on */
 static uint16_t motor_current_duty = 0;
 static uint32_t last_button_tick = 0;
 
-/* ADC results */
+/* ADC results: adc_buf is filled by DMA, [0]=pan pot, [1]=tilt pot */
+static volatile uint16_t adc_buf[2];
 static uint16_t adc_pan = 0;
 static uint16_t adc_tilt = 0;
 
@@ -356,24 +362,11 @@ static uint16_t map_adc_to_pulse(uint16_t adc_val)
            ((uint32_t)adc_val * (SERVO_MAX_PULSE - SERVO_MIN_PULSE)) / 4095;
 }
 
-/* Read both potentiometers using polling mode */
+/* Copy the latest potentiometer readings from the DMA buffer */
 static void read_potentiometers(void)
 {
-    HAL_ADC_Start(&hadc1);
-
-    /* Read pan potentiometer (rank 1, channel 2) */
-    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
-    {
-        adc_pan = HAL_ADC_GetValue(&hadc1);
-    }
-
-    /* Read tilt potentiometer (rank 2, channel 3) */
-    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK)
-    {
-        adc_tilt = HAL_ADC_GetValue(&hadc1);
-    }
-
-    HAL_ADC_Stop(&hadc1);
+    adc_pan  = adc_buf[0];   /* rank 1, channel 2 */
+    adc_tilt = adc_buf[1];   /* rank 2, channel 3 */
 }
 
 /* Update servo positions based on ADC readings */
@@ -408,30 +401,30 @@ static void update_servos(void)
     __HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_2, tilt_pulse);
 }
 
-/* Handle button press with debounce */
+/* Handle button press with debounce (acts once per press) */
 static void handle_button(void)
 {
+    static uint8_t prev_pressed = 0;
+
     uint32_t now = HAL_GetTick();
     if ((now - last_button_tick) < DEBOUNCE_MS)
         return;
 
-    if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) == GPIO_PIN_RESET)
+    uint8_t pressed = (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_10) == GPIO_PIN_RESET);
+    if (pressed == prev_pressed)
+        return;
+
+    prev_pressed = pressed;
+    last_button_tick = now;
+
+    if (pressed)
     {
-        last_button_tick = now;
         motor_running = !motor_running;
 
-        if (!motor_running)
-        {
-            /* Set direction to coast */
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_RESET);
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
-        }
-        else
-        {
-            /* Set direction: forward */
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
-            HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
-        }
+        /* Direction stays forward. When stopping, ramp_motor() brings
+           the duty down to 0 and the motor then coasts (ENA low). */
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_0, GPIO_PIN_SET);
+        HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
 
         /* Short confirmation beep */
         buzzer_beep(NOTE_C5, 50);
@@ -499,8 +492,9 @@ static void uart_print(const char *msg)
 ```c title="main.c (continued: main loop)"
 /* USER CODE BEGIN 2 */
 
-/* Calibrate and start ADC */
+/* Calibrate and start ADC (continuous scan, DMA circular) */
 HAL_ADCEx_Calibration_Start(&hadc1);
+HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_buf, 2);
 
 /* Start PWM on all channels */
 HAL_TIM_PWM_Start(&htim2, TIM_CHANNEL_1);  /* Pan servo */
@@ -530,7 +524,7 @@ while (1)
 {
     uint32_t now = HAL_GetTick();
 
-    /* Read potentiometers and update servos every 20 ms */
+    /* Read potentiometers and update servos on every pass (about 10 ms) */
     read_potentiometers();
     update_servos();
 
@@ -553,14 +547,14 @@ while (1)
         uint16_t tilt_angle = ((uint32_t)adc_tilt * 180) / 4095;
 
         snprintf(uart_buf, sizeof(uart_buf),
-                 "Pan: %3u deg  Tilt: %3u deg  Motor: %s (%u%%)\r\n",
+                 "Pan: %3u deg  Tilt: %3u deg  Motor: %s (%lu%%)\r\n",
                  pan_angle, tilt_angle,
                  motor_running ? "ON" : "OFF",
                  ((uint32_t)motor_current_duty * 100) / MOTOR_PWM_MAX);
         uart_print(uart_buf);
     }
 
-    HAL_Delay(10);  /* ~50 Hz control loop */
+    HAL_Delay(10);  /* ~100 Hz control loop */
 
     /* USER CODE END WHILE */
 
@@ -574,7 +568,7 @@ while (1)
 <InArticleAd />
 
 
-To measure an external signal frequency using TIM4 input capture, add the following to your project. Configure TIM4_CH1 (PB6) as input capture in CubeMX and enable the TIM4 global interrupt.
+The callback runs at every rising edge on PB6. It stores the first count, then the second, and divides 1,000,000 by the difference to get the frequency in hertz. If the counter returned to 0 between the two edges, the second count is the smaller one, and the code adds one full counter period to correct it.
 
 ```c title="input_capture.c"
 /* USER CODE BEGIN PV */
@@ -647,15 +641,15 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 
 
 <Steps>
-1. **Flash and connect.** Build the project, flash via ST-Link, and open a serial terminal at 115200 baud. You should see the startup beeps and status messages appearing every 500 ms.
+1. **Flash and connect.** Build the project, flash it with the ST-Link, and open a serial terminal at 115200 baud. You hear two short tones, then a status line appears every 500 ms.
 
-2. **Test servos.** Rotate potentiometer 1 fully in each direction. The pan servo should sweep from 0 to 180 degrees. Repeat with potentiometer 2 for the tilt servo. When either pot reaches the end of travel, you should hear a short beep.
+2. **Test the servos.** Turn potentiometer 1 from end to end. The pan servo moves from 0 to 180 degrees. Do the same with potentiometer 2 for the tilt servo. At each end of travel you hear a short tone.
 
-3. **Test DC motor.** Press the button. The motor should ramp up smoothly to 70% speed over about 1.5 seconds. Press again; the motor ramps down to a stop. The direction pins PB0/PB1 can be swapped in code to reverse rotation.
+3. **Test the DC motor.** Press the button. The motor speeds up smoothly to 70% in about 1.4 seconds (70 steps of 20 ms). Press again and it slows to a stop. To reverse the motor, swap the levels of PB0 and PB1 in the code.
 
-4. **Verify with a multimeter or oscilloscope.** Measure the PWM signal on PA0: you should see a 50 Hz waveform with the pulse width changing as you turn the pot. On PA6, verify the 1 kHz motor PWM and confirm the duty cycle matches the serial output percentage.
+4. **Check with an oscilloscope.** On PA0 you see a 50 Hz signal whose pulse width changes as you turn the pot. On PA6 you see the 1 kHz motor PWM, and its duty cycle matches the percentage on the serial terminal.
 
-5. **Test input capture.** If you have a signal generator or a second timer output, connect it to PB6 and read `ic_frequency` over the serial terminal to verify the measurement.
+5. **Test input capture.** Connect PA0 (the pan servo signal) to PB6 and print `ic_frequency`. It should read 50.
 </Steps>
 
 ## Production Notes
@@ -663,15 +657,15 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 <InArticleAd />
 
 
-**Servo jitter.** The SG90 can exhibit visible jitter if the PWM signal has timing noise. Common causes: interrupt handlers that run too long during a PWM update, or electrical noise on the signal line. Solutions include using hardware dead-time insertion (available on TIM1), adding a 100 nF capacitor on the servo signal line close to the servo connector, and keeping servo wires away from motor power wires.
+**Servo jitter.** A servo trembles when the width of its pulse changes by a few microseconds from one cycle to the next, or when its supply dips. Make the pulse in timer hardware, as this project does, and never by switching a pin in software. Put a large capacitor (470 uF or more) on the servo supply close to the servo connector, and keep servo wires away from motor wires.
 
-**Motor EMI.** Brushed DC motors generate significant electrical noise when commutating. A 100 nF ceramic capacitor across the motor terminals reduces radiated emissions. For the L298N, add 100 nF ceramic capacitors on the power input as close to the driver IC as possible. If the STM32 resets when the motor starts, the power supply cannot handle the inrush current: add a bulk capacitor (100 to 470 uF electrolytic) on the motor power rail.
+**Motor noise.** The brushes of a DC motor make sparks, and the sparks make electrical noise. A 100 nF ceramic capacitor across the motor terminals reduces it. Add 100 nF on the power input of the L298N, close to the chip. If the STM32 resets when the motor starts, the supply cannot give the starting current: add 100 to 470 uF on the motor supply.
 
-**Power supply isolation.** In a production design, the MCU power domain should be isolated from the motor power domain. Use separate voltage regulators for logic (3.3V) and motor power (5 to 12V). Connect the grounds at a single point to avoid ground loops. The L298N module already provides some isolation through its onboard regulator, but for high-current motors you should add your own regulation. For more on regulator selection, filtering, and multi-rail design, see [Analog Electronics: Power Supply Design](/education/analog-electronics/power-supply-design/).
+**Separate supplies.** In a product, use one regulator for the logic (3.3V) and another for the motor (5 to 12V), and join the grounds at one point. See [Analog Electronics: Power Supply Design](/education/analog-electronics/power-supply-design/).
 
-**Timer resource allocation.** The STM32F103C8T6 has four general-purpose timers (TIM2, TIM3, TIM4) and one advanced timer (TIM1). In this project, TIM2 handles servos and TIM3 handles the motor and buzzer. For a production version where motor and buzzer need independent frequencies, allocate them to separate timers. TIM4 is free for input capture or other uses.
+**Which timer for what.** The STM32F103C8T6 has three general-purpose timers (TIM2, TIM3, TIM4) and one advanced timer (TIM1). Here TIM2 drives the servos, TIM3 drives the motor and the buzzer, and TIM4 is free for input capture.
 
-**Soft start for motors.** The ramp function in this project prevents inrush current spikes that could cause brown-outs. In production firmware, implement the ramp with a timer interrupt rather than polling in the main loop to ensure consistent acceleration regardless of other processing delays.
+**Soft start.** The ramp in this project limits the starting current. In a product, run the ramp from a timer interrupt, so that the acceleration stays the same when the main loop is busy.
 
 <SensorActuatorInterfacingStm32Comments />
 

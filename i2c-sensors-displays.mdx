@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Dedicating separate GPIO pins and custom protocols to every peripheral does not scale. With three sensors, a display, and an EEPROM, you would burn through most of the Blue Pill's I/O just on point-to-point wiring. I2C solves this with a shared two-wire bus where every device has its own address, so five chips share two pins and coexist without conflict. In this lesson you will connect a BME280 environmental sensor, an SSD1306 OLED display, and an AT24C256 EEPROM to a single I2C bus, write drivers for each, and combine them into a weather station that shows live readings, logs history to non-volatile memory, and recalls min/max statistics at the press of a button. #STM32 #I2C #Sensors
+Give every chip its own pins and the pins soon run out: three sensors, a display and a memory chip would take most of the Blue Pill. I2C is the usual answer. It is a bus, two wires that many chips share, and each chip has its own address, as houses on one street have numbers. But a shared bus fails in shared ways: one wrong address, one missing resistor or one chip that is still busy stops every device on it. In this lesson you connect a BME280 weather sensor, an SSD1306 OLED display and an AT24C256 EEPROM (a memory chip that keeps its data without power) to one bus, write a driver for each, and build a weather station that shows readings and keeps a log. #STM32 #I2C #Sensors
 
 ## What We Are Building
 
 <Card title="Weather Station with OLED Display and EEPROM Logging" icon="star">
-A self-contained weather station that reads temperature, humidity, and barometric pressure from a BME280 sensor every 2 seconds, displays the values on a 128x64 SSD1306 OLED screen, and stores each reading in an AT24C256 EEPROM using a circular buffer. Pressing a button cycles the display between three modes: live data, scrollable log history, and min/max summary. All three devices share the same I2C1 bus.
+A weather station that reads temperature, humidity and air pressure from a BME280 sensor every 2 seconds, shows the values on a 128x64 SSD1306 OLED screen, and stores each reading in an AT24C256 EEPROM. The log is a circular buffer: when it is full, the newest reading replaces the oldest. A button changes the screen between live data, the log, and the minimum and maximum values. All three devices share the I2C1 bus.
 </Card>
 
 **Project specifications:**
@@ -67,57 +67,57 @@ A self-contained weather station that reads temperature, humidity, and barometri
 <InArticleAd />
 
 
-I2C (Inter-Integrated Circuit) uses two open-drain lines: SDA (data) and SCL (clock). The master (STM32) generates the clock and initiates transfers. Multiple slaves share the bus, each responding only to its own address. Because the lines are open-drain, external pull-up resistors are mandatory.
+I2C (Inter-Integrated Circuit) has two lines: SDA carries the data and SCL carries the clock. The master (here the STM32) makes the clock and starts every transfer. The slaves (the other chips) stay silent until they hear their own address.
+
+Many chips on one wire raise a question: what happens if one drives the wire high while another drives it low? On most wires that is a short circuit. I2C avoids it with open-drain outputs. A chip can only pull a line down to 0 V, or let it go. No chip ever drives a line high. A pull-up resistor from each line to 3.3V lifts the line when every chip has let go. So the bus cannot work without the two resistors.
 
 ```text
- I2C Bus with Three Devices
-            3.3V
-             │         │
-            [2.2K]    [2.2K]
-             │         │
-  SDA ───────┼─────────┼──────────────
-             │         │
-  SCL ───────┼─────────┼──────────────
-             │         │
- ┌───────┐ ┌┴───────┐ ┌┴──────────┐
- │BME280 │ │SSD1306 │ │AT24C256   │
- │ 0x76  │ │ 0x3C   │ │ 0x50     │
- │Sensor │ │ OLED   │ │ EEPROM   │
- └───────┘ └────────┘ └──────────┘
-  PB6 = SCL, PB7 = SDA (I2C1)
+ 3.3V ─[2.2K]─┐
+ SDA ─────────┴───┬──────────┬──────────┬─────
+              ┌───┴───┐  ┌───┴───┐  ┌───┴────┐
+ STM32        │BME280 │  │SSD1306│  │AT24C256│
+ PB7 = SDA    │ 0x76  │  │ 0x3C  │  │ 0x50   │
+ PB6 = SCL    │sensor │  │display│  │memory  │
+              └───┬───┘  └───┬───┘  └───┬────┘
+ SCL ─────────┬───┴──────────┴──────────┴─────
+ 3.3V ─[2.2K]─┘
 ```
 
 ### Signal Timing
 
-```text
- I2C Write Transaction
- SCL: ──┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌─┐ ┌──
-        └─┘ └─┘ └─┘ └─┘ └─┘ └─┘ └─┘ └─┘ └─┘
+Every transfer has the same parts, in this order:
 
- SDA: ─┐  A6  A5  A4  A3  A2  A1  A0  W ACK  ┌─
-       └──┤───┤───┤───┤───┤───┤───┤──┤──┤────┘
-     START|<-- 7-bit address -->|R/W| |STOP
-           Slave pulls SDA low ──┘
+```text
+ ┌─────┬──────────────┬─────┬─────┬───────────┬─────┬────┐
+ │START│ address 7bits│ R/W │ ACK │ data 8bits│ ACK │STOP│
+ └─────┴──────────────┴─────┴─────┴───────────┴─────┴────┘
+  In a write the master sends all parts but the ACK bits.
 ```
 
-A transfer begins with a **start condition** (SDA falls while SCL is high) and ends with a **stop condition** (SDA rises while SCL is high). Between start and stop, data bits are clocked on SCL edges. Each byte is followed by an ACK bit: the receiver pulls SDA low to acknowledge, or leaves it high (NACK) to signal an error or end of transfer.
+- **Start**: SDA falls while SCL is high. Every slave now listens.
+- **Address and direction**: 7 bits name one slave, and 1 bit says write (0) or read (1).
+- **ACK** (acknowledge): after every 8 bits the receiver pulls SDA low for one clock, which means "received". If SDA stays high (NACK), nobody answered or the receiver wants no more.
+- **Data**: one or more bytes, each followed by an ACK.
+- **Stop**: SDA rises while SCL is high. The bus is free.
 
-**7-bit addressing:** The first byte after the start condition contains the 7-bit slave address in bits [7:1] and the R/W direction in bit [0]. So address 0x76 becomes 0xEC for a write (0x76 shifted left, OR with 0) and 0xED for a read (0x76 shifted left, OR with 1). The HAL functions handle this shift automatically; you pass the 8-bit shifted address (`0x76 << 1` = 0xEC).
+**The address in the HAL.** The address and the direction bit travel as one byte: the 7 address bits on the left and the direction bit on the right. Moving the address one place to the left doubles it, so 0x76 becomes 0xEC for a write and 0xED for a read. The HAL functions expect the address already moved (`0x76 << 1` = 0xEC) and set the direction bit themselves. If you pass 0x76 unchanged, the HAL calls address 0x3B and nobody answers.
 
 ### Pull-Up Resistor Selection
 
-The pull-up resistor value depends on bus speed and total bus capacitance:
+When a chip lets go of a line, the pull-up must lift it to 3.3V before the next clock edge. The wires and pins act as a small capacitor (the bus capacitance) that the resistor has to charge, so a faster bus needs a smaller resistor:
 
 | Bus Speed | Typical Pull-Up | Max Bus Capacitance |
 |-----------|----------------|---------------------|
 | 100 kHz (Standard) | 4.7K | 400 pF |
 | 400 kHz (Fast) | 2.2K | 400 pF |
 
-Lower resistance means faster rise times but higher power consumption. With three devices on a breadboard (roughly 50 to 100 pF total capacitance), 2.2K resistors work well at 400 kHz. Some breakout modules include onboard pull-ups (typically 4.7K or 10K). If multiple modules each have pull-ups, the effective resistance drops too low. Check your modules and remove extra pull-ups by desoldering the resistors or cutting the trace, keeping only one pair of 2.2K pull-ups on the bus.
+A smaller resistor lifts the line faster, but every chip must sink more current to pull the line low, and the limit is 3 mA. With three devices on a breadboard (about 50 to 100 pF), 2.2K works well at 400 kHz.
+
+Many modules carry their own pull-ups (often 4.7K or 10K). All pull-ups on one line are in parallel, so each extra module lowers the total. If it falls below about 1K, the chips can no longer pull the line fully low. Remove the extra resistors (desolder them or cut the trace) and keep one pair of 2.2K.
 
 ### Clock Stretching
 
-Some slow devices hold SCL low to pause the master while they process data. The STM32 I2C peripheral supports clock stretching by default. The BME280 and AT24C256 both use clock stretching during certain operations.
+A slow slave may hold SCL low to make the master wait. This is called clock stretching, and the STM32 allows it by default. The three devices here do not use it. The AT24C256 is busy for up to 5 ms after a write, and in that time it simply does not acknowledge its address, as the EEPROM section explains.
 
 ## I2C Device Address Map
 
@@ -131,7 +131,7 @@ Some slow devices hold SCL low to pause the master while they process data. The 
 | AT24C256 | 0x50 | 0xA0 | 0xA1 | 32 KB EEPROM storage |
 
 :::note
-The BME280 address is 0x76 when SDO is tied to GND, and 0x77 when SDO is tied to VCC. Most GY-BME280 breakout modules default to 0x76. If your module does not respond at 0x76, try 0x77. The BMP280 (pressure only, no humidity) uses the same addresses but has device ID 0x58 instead of 0x60.
+A pin on each chip sets part of its address, so that two chips of one type can share a bus. The BME280 is at 0x76 when its SDO pin is at GND and at 0x77 when SDO is at VCC. Most GY-BME280 modules use 0x76. If yours does not answer there, try 0x77. The BMP280 (pressure only, no humidity) looks the same and uses the same addresses, but its chip ID is 0x58, not 0x60.
 :::
 
 ## CubeMX I2C Configuration
@@ -142,7 +142,7 @@ The BME280 address is 0x76 when SDO is tied to GND, and 0x77 when SDO is tied to
 <Steps>
 1. In the Pinout view, enable I2C1. CubeMX assigns PB6 (SCL) and PB7 (SDA) by default. If you need remapped pins (PB8/PB9), enable the AFIO remap in the System Core section.
 
-2. In the I2C1 Parameter Settings, set I2C Speed Mode to "Fast Mode" and I2C Clock Speed to **400000** (400 kHz). Leave the duty cycle at 2 (16/9 is optional for noise reduction).
+2. In the I2C1 Parameter Settings, set I2C Speed Mode to "Fast Mode" and I2C Clock Speed to **400000** (400 kHz). Leave the duty cycle at 2.
 
 3. Set PB10 as GPIO_Input with internal pull-up (button).
 
@@ -167,7 +167,7 @@ The BME280 address is 0x76 when SDO is tied to GND, and 0x77 when SDO is tied to
 | 3.3V | 2.2K resistor to PB6, 2.2K resistor to PB7 | I2C pull-ups |
 
 :::caution[Pull-up check]
-Before powering on, verify with a multimeter that SDA and SCL are pulled to 3.3V through the 2.2K resistors. If any module has onboard pull-ups enabled, the combined parallel resistance may be too low (below 1K), causing excessive current draw and unreliable signaling. Remove extra pull-ups from modules that have them.
+With the power off, measure the resistance from SDA to the 3.3V rail, and from SCL to the 3.3V rail. You should read about 2.2K. A much lower value means that modules have their own pull-ups in parallel with yours. Below 1K the bus becomes unreliable, so remove the extra ones.
 :::
 
 ## I2C Bus Scanner
@@ -175,7 +175,7 @@ Before powering on, verify with a multimeter that SDA and SCL are pulled to 3.3V
 <InArticleAd />
 
 
-Before writing device-specific drivers, scan the bus to verify that all devices respond. This is the single most useful I2C debugging tool.
+Before you write a driver, find out which devices answer. A scanner calls every address from 1 to 127 and prints the ones that acknowledge. When an I2C project does not work, run this first.
 
 ```c title="i2c_scan.c"
 void i2c_scan(I2C_HandleTypeDef *hi2c)
@@ -211,14 +211,16 @@ I2C bus scan starting...
 Scan complete: 3 device(s) found
 ```
 
-If a device does not appear, check wiring, pull-ups, and power supply. If no devices appear at all, the I2C peripheral may not be initialized or the pins may be misconfigured.
+If one device is missing, check its wiring, its power and its address pin. If no device appears, check the pull-ups and that SDA and SCL are not swapped.
 
 ## BME280 Sensor Driver
 
 <InArticleAd />
 
 
-The BME280 measures temperature, pressure, and humidity. Bosch provides compensation formulas in the datasheet that convert raw ADC values to calibrated readings. The calibration coefficients are unique to each sensor and stored in the device's non-volatile memory.
+A driver is the code that knows how to talk to one chip. Most I2C chips are a set of numbered registers, small memory cells that hold settings and results. To read one, the master writes the register number and then reads the bytes that follow. `HAL_I2C_Mem_Read()` does both steps in one call.
+
+The BME280 measures temperature, pressure and humidity, but its raw numbers are not yet degrees or pascals. Each chip is measured in the factory, and its own correction constants (`dig_T1` and the others) are stored inside it. The driver reads them once, then puts every raw reading through the formulas that Bosch prints in the datasheet. You do not need to follow those formulas line by line. Copy them exactly.
 
 ### BME280 Register Map (Key Registers)
 
@@ -415,8 +417,8 @@ HAL_StatusTypeDef BME280_Init(BME280_Handle *dev, I2C_HandleTypeDef *hi2c)
     /* Configure: humidity oversampling x1 (must be written before ctrl_meas) */
     bme280_write_reg(dev, BME280_REG_CTRL_HUM, 0x01);
 
-    /* Config: standby 1000ms, IIR filter coeff 4, no SPI */
-    bme280_write_reg(dev, BME280_REG_CONFIG, 0x90);
+    /* Config: standby 1000ms (t_sb = 101), IIR filter coeff 4 (filter = 010), no SPI */
+    bme280_write_reg(dev, BME280_REG_CONFIG, 0xA8);
 
     /* ctrl_meas: temp oversampling x2, press oversampling x16, normal mode */
     bme280_write_reg(dev, BME280_REG_CTRL_MEAS, 0x57);
@@ -453,11 +455,13 @@ HAL_StatusTypeDef BME280_Read(BME280_Handle *dev, BME280_Data *data)
 <InArticleAd />
 
 
-The SSD1306 is a 128x64 monochrome OLED controller. It stores pixel data in a 1024-byte frame buffer organized as 8 pages of 128 columns, where each byte represents 8 vertical pixels. To update the display, you write the entire frame buffer (or a portion of it) over I2C.
+The SSD1306 is the controller chip of a 128x64 OLED with one color. Each pixel is one bit, so the whole picture is 128 × 64 / 8 = 1024 bytes. One byte holds 8 pixels in a vertical strip, and the screen is 8 rows of 128 such bytes.
+
+The driver keeps a copy of the picture in RAM, called a frame buffer. The drawing functions change only that copy, which is fast. `SSD1306_Update()` then sends all 1024 bytes to the display in one transfer.
 
 ### SSD1306 I2C Protocol
 
-I2C communication with the SSD1306 uses a control byte before each data byte (or data block):
+The display must know whether a byte is an order (a command) or part of the picture (data). A control byte at the start of each transfer says which:
 
 | Control Byte | Meaning |
 |--------------|---------|
@@ -502,7 +506,7 @@ HAL_StatusTypeDef SSD1306_Update(SSD1306_Handle *dev);
 
 /*
  * Minimal 5x7 font: space, 0-9, A-Z, and a few symbols (. : / % C H P)
- * Each character is 5 bytes wide, MSB at top. Index = char - ' '
+ * Each character is 5 bytes wide, LSB at top. Index = char - ' '
  * Extend with the full ASCII table from any SSD1306 font library as needed.
  */
 static const uint8_t font5x7[][5] = {
@@ -678,7 +682,7 @@ HAL_StatusTypeDef SSD1306_Update(SSD1306_Handle *dev)
 <InArticleAd />
 
 
-The AT24C256 is a 32 KB I2C EEPROM organized in 64-byte pages. Key characteristics:
+An EEPROM keeps its data when the power is off, so the log is still there after a restart. The AT24C256 holds 32 KB in pages of 64 bytes:
 
 | Parameter | Value |
 |-----------|-------|
@@ -688,9 +692,11 @@ The AT24C256 is a 32 KB I2C EEPROM organized in 64-byte pages. Key characteristi
 | Write cycle time | 5 ms maximum |
 | Endurance | 1,000,000 write cycles per page |
 
-**Write cycle time** is the critical constraint. After writing a byte or page, you must wait at least 5 ms before the next write operation. The HAL write function returns immediately, but the EEPROM is internally busy. You can either wait 5 ms (simple) or poll the device with `HAL_I2C_IsDeviceReady()` until it ACKs (faster, called "acknowledge polling").
+Two properties of this chip cause most EEPROM faults.
 
-**Page boundary handling:** A page write wraps within the 64-byte page boundary. If you start writing at byte 60 within a page and send 10 bytes, only the first 4 bytes land at addresses 60 to 63; the remaining 6 bytes wrap around to addresses 0 to 5 within the same page, overwriting existing data. To write across page boundaries, split the write into multiple page-aligned transactions.
+**It is busy after every write.** The I2C transfer only hands the bytes to the chip. The chip then needs up to 5 ms to store them, and in that time it does not answer its address. If you write again at once, the second write is lost. You can wait 5 ms, or call `HAL_I2C_IsDeviceReady()` again and again until the chip acknowledges. The second way is called acknowledge polling and is faster, because most writes finish early.
+
+**One write cannot cross a page.** Inside the chip, the address counter for a write covers one 64-byte page and then returns to the start of the same page. If you start at byte 60 of a page and send 10 bytes, the first 4 go to bytes 60 to 63 and the other 6 go to bytes 0 to 5 of the same page, over the data that was there. So a long write must be cut into parts that each end at a page border. `EEPROM_WritePage()` below does that.
 
 ```c title="eeprom.h"
 #ifndef EEPROM_H
@@ -776,7 +782,7 @@ HAL_StatusTypeDef EEPROM_ReadBytes(I2C_HandleTypeDef *hi2c,
 <InArticleAd />
 
 
-The main application ties all three devices together. Sensor readings are taken every 2 seconds, displayed on the OLED, and logged to EEPROM. A button cycles through three display modes.
+The main program uses the three drivers. Every 2 seconds it reads the sensor, updates the screen and adds an entry to the log. The first 4 bytes of the EEPROM hold the position of the next entry and the number of entries, so the log continues after a restart.
 
 ```c title="main.c"
 /* USER CODE BEGIN Includes */
@@ -1164,7 +1170,7 @@ while (1)
 /* USER CODE END 3 */
 ```
 
-> **Linker note:** STM32CubeIDE uses newlib-nano by default, which disables float formatting in `printf`/`snprintf`. To enable `%.1f`, go to Project Properties, C/C++ Build, Settings, MCU GCC Linker, Miscellaneous, and add `-u _printf_float` to Other flags. The integer-based OLED formatting above avoids this requirement.
+> **Printing decimals:** By default, STM32CubeIDE builds with a small C library in which `printf` and `snprintf` cannot print `%.1f`. To enable it, go to Project Properties, C/C++ Build, Settings, MCU GCC Linker, Miscellaneous, and add `-u _printf_float` to Other flags. The OLED code above builds each decimal from two whole numbers, so it works without this flag.
 
 ## CubeIDE Project Structure
 
@@ -1203,13 +1209,13 @@ while (1)
 <Steps>
 1. **Run the I2C scanner first.** Flash the project, open a serial terminal at 115200 baud, and verify that all three devices (0x3C, 0x50, 0x76) appear. If a device is missing, check its wiring and power before proceeding.
 
-2. **Verify BME280 readings.** Compare the temperature reading against a known thermometer. The BME280 self-heats by roughly 1 to 2 degrees Celsius when running continuously; this is normal and documented in the datasheet. Humidity and pressure should be reasonable for your location (sea level pressure is approximately 1013 hPa).
+2. **Check the BME280 readings.** Compare the temperature with a thermometer you trust. The BME280 warms itself by about 1 to 2 degrees Celsius when it measures without pause. This is normal. Pressure at sea level is about 1013 hPa and falls by about 12 hPa for every 100 m of height.
 
-3. **Test the OLED display.** The splash screen should appear for 1.5 seconds, then live readings update every 2 seconds. If the display shows garbled content, check the I2C address (some modules use 0x3D instead of 0x3C) and verify the initialization sequence.
+3. **Test the OLED display.** The title screen shows for 1.5 seconds, then the readings update every 2 seconds. If the screen shows random dots, check the address (some modules use 0x3D, not 0x3C).
 
-4. **Test EEPROM logging.** Let the station run for a minute (30 entries), then press the button twice to reach history mode. You should see logged entries with temperature and humidity values. Power cycle the board and verify that the log persists; the entry count and write index are stored in EEPROM.
+4. **Test the EEPROM log.** Let the station run for a minute (30 entries), then press the button once to see the log. Switch the power off and on. The log must still be there, because the entry count and the write position are stored in the EEPROM.
 
-5. **Test all display modes.** Press the button to cycle: Live, History (multiple pages if enough entries), Min/Max. Verify that min/max values update when you warm the sensor (breathe on it) or cool it.
+5. **Test all screens.** Press the button to move through live data, the log (several pages if it has enough entries), and minimum and maximum. Breathe on the sensor and check that the maximum values rise.
 </Steps>
 
 ## Production Notes
@@ -1217,17 +1223,23 @@ while (1)
 <InArticleAd />
 
 
-**Pull-up resistor selection.** On a breadboard with short wires and three devices, 2.2K pull-ups at 400 kHz work reliably. On a PCB with longer traces or more devices, measure the bus capacitance with an oscilloscope: the SCL rise time should be under 300 ns for Fast mode. If rise times are too slow, reduce the pull-up resistance (minimum 1K for 3.3V logic to stay within the 3 mA sink current spec).
+**Pull-up value.** On a PCB with longer traces or more devices, look at SCL with an oscilloscope. At 400 kHz the line must rise in less than 300 ns. If it rises too slowly, use smaller pull-ups, but not below 1K at 3.3V, or the chips must sink more than the 3 mA they are specified for.
 
-**Bus capacitance.** Each I2C device adds roughly 10 pF of input capacitance. The PCB traces add about 1 to 2 pF per centimeter. The I2C specification limits total bus capacitance to 400 pF. On a breadboard you are well within this limit, but on a product with long ribbon cables to remote sensors, you may need an I2C bus extender (such as the PCA9600) or slower bus speed.
+**Bus capacitance.** Each device adds about 10 pF and each centimeter of PCB trace adds 1 to 2 pF. The I2C limit is 400 pF. A breadboard is far below it. Long cables to distant sensors are not: use a lower bus speed or a bus extender chip (such as the PCA9600).
 
-**Level shifting for 5V devices.** The BME280 and SSD1306 are 3.3V devices and connect directly to the STM32. Some EEPROM modules are 5V. If your AT24C256 module runs at 5V, use a bidirectional level shifter (such as the BSS138 MOSFET circuit) between the STM32 and the module. Never connect a 5V I2C pull-up directly to the STM32; the GPIO pins are not 5V tolerant on all I2C-capable pins (PB6 and PB7 are 5V tolerant on the F103, but relying on this is risky for production).
+**5V devices.** The BME280 and SSD1306 are 3.3V parts. Some AT24C256 modules run at 5V. For those, put a level shifter that works in both directions (such as the BSS138 MOSFET circuit) between the STM32 and the module. PB6 and PB7 are 5V tolerant on the F103, but a product should not depend on that.
 
-**BME280 self-heating.** In forced mode, the sensor powers down between measurements and self-heating is negligible. In normal mode (used here for convenience), the sensor self-heats by 1 to 2 degrees Celsius. For accurate temperature readings in a product, use forced mode: write the mode bits in ctrl_meas to 01 or 10 (forced), trigger a single measurement, read the result, then the sensor returns to sleep automatically.
+**BME280 self-heating.** This lesson uses normal mode, in which the sensor measures without pause and warms itself by 1 to 2 degrees Celsius. For an accurate temperature, use forced mode: set the mode bits in ctrl_meas to 01, the sensor takes one measurement and sleeps again.
 
-**EEPROM write endurance.** The AT24C256 is rated for 1,000,000 write cycles per page. At one write every 2 seconds, a single page would wear out in about 23 days. The circular buffer in this project distributes writes across 64 pages (4 KB / 64 bytes per page), extending the effective lifetime to roughly 4 years of continuous operation. For longer lifetimes, use a larger portion of the EEPROM or implement wear leveling.
+**EEPROM wear.** Each page of the AT24C256 is rated for 1,000,000 writes.
 
-**I2C error recovery.** If a slave device holds SDA low (bus lockup), the master cannot issue a start condition. The standard recovery procedure is to toggle SCL manually (9 clock pulses) to force the slave to release SDA. The STM32 HAL does not do this automatically. For robust firmware, implement a bus recovery function that temporarily reconfigures PB6 as GPIO output, sends 9 clock pulses, then reconfigures it as I2C SCL.
+- A page that is written every 2 seconds reaches that number in about 23 days.
+- The log entries are spread over 64 pages (4 KB / 64 bytes), so each data page would last about 4 years.
+- But the code also writes the 4-byte header in page 0 with every entry. Page 0 is the weak point: it reaches its limit after the same 23 days.
+
+For a product, log less often (one entry a minute gives the header page about 2 years). Or remove the header: store a running number in the two reserved bytes of each entry and find the newest entry at startup.
+
+**Bus recovery.** If the STM32 resets in the middle of a transfer, a slave can be left holding SDA low, and then the master cannot make a start. The cure is to pulse SCL by hand 9 times, so the slave finishes its byte and lets go. The HAL does not do this. For firmware that must not hang, write a function that sets PB6 as a GPIO output, sends 9 pulses, and sets it back to I2C.
 
 <SensorActuatorInterfacingStm32Comments />
 

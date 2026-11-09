@@ -25,26 +25,27 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Every embedded project starts with digital I/O: reading a button, lighting an LED, driving a relay. This lesson sets up STM32CubeIDE for the first time, walks through CubeMX pin configuration, and builds a proximity alarm that combines an ultrasonic distance sensor, a relay module, a buzzer, and a push button with interrupt-driven control. By the end you will have a working alarm system and a project template you can reuse for every lesson in this course. #STM32 #GPIO #Sensors
+A button is pressed once and the program counts five presses. A 5 V sensor is wired to a 3.3 V pin and the pin slowly fails. A relay switches on at the wrong moment. These faults all come from digital pins, the simplest part of a microcontroller, and each has a known cure. This lesson installs STM32CubeIDE, sets up the pins, and builds a proximity alarm from an ultrasonic distance sensor, a relay module, a buzzer and a push button. You finish with a working alarm and a project you can reuse in every later lesson. #STM32 #GPIO #Sensors
 
 ## What We Are Building
 
 <Card title="Ultrasonic Proximity Alarm with Relay Trigger" icon="star">
-A proximity alarm that measures distance with an HC-SR04 ultrasonic sensor. When an object enters the threshold zone (20 cm), the relay module activates and the buzzer sounds at a frequency proportional to distance. A green LED indicates safe range; a red LED indicates close range. A push button arms and disarms the alarm through an external interrupt, so the system responds instantly regardless of what the main loop is doing.
+A proximity alarm that measures distance with an HC-SR04 ultrasonic sensor. When an object comes closer than 20 cm, the relay module switches on and the buzzer sounds. The pitch rises as the object comes closer. A green LED shows the safe range and a red LED shows the close range. A push button arms and disarms the alarm through an external interrupt: a signal on a pin that makes the processor stop its current work and run a short function at once.
+
+The sensor works like an echo in a valley. The board sends a short pulse on TRIG, the sensor sends a burst of sound, and it holds ECHO high until the sound returns.
 
 ```text
- HC-SR04 Ultrasonic Timing
-        10us
+ HC-SR04 timing
+        10 us
  TRIG:  ┌──┐
  ───────┘  └──────────────────────
-
-         8x 40kHz         Echo
+            sound goes out and back
  ECHO:         ┌───────────────┐
  ──────────────┘               └──
-               |<-- t_echo --->|
+               |<--- t_echo -->|
 
- Distance = (t_echo * 343 m/s) / 2
- 1 cm ~ 58 us round-trip
+ Distance = (t_echo x 343 m/s) / 2
+ 1 cm of distance = 58 us of t_echo
 ```
 </Card>
 
@@ -65,7 +66,7 @@ A proximity alarm that measures distance with an HC-SR04 ultrasonic sensor. When
 | Debugger | ST-Link V2 clone over SWD |
 
 :::note[WeAct Blue Pill Plus]
-The WeAct Blue Pill Plus has its user LED on **PB2** (active low) instead of PC13. If you have a WeAct board, toggle PB2 as well as PC13 in your heartbeat code so it works with either board variant. The rest of the pinout is identical to the generic Blue Pill.
+The WeAct Blue Pill Plus has its user LED on **PB2** (active low), not on PC13. On that board, use PB2 where this lesson uses PC13. The other pins are the same as on the generic Blue Pill.
 :::
 
 :::note[Flashing on older Linux]
@@ -82,13 +83,13 @@ st-flash --reset write Debug/firmware.bin 0x08000000
 |-----------|----------|-------|
 | Blue Pill (STM32F103C8T6) | 1 | WeAct version recommended |
 | ST-Link V2 clone | 1 | SWD programmer/debugger |
-| HC-SR04 ultrasonic sensor | 1 | 5V sensor, 3.3V compatible echo |
+| HC-SR04 ultrasonic sensor | 1 | 5V sensor, 5V echo output (needs a divider) |
 | Relay module (5V, 1-channel) | 1 | Opto-isolated, active low input |
 | Passive buzzer | 1 | Driven by toggling GPIO |
 | Push button (tactile) | 1 | Normally open |
 | LEDs (green, red) | 2 | 3mm or 5mm |
 | Resistors (330 ohm) | 2 | LED current limiting |
-| Resistor (10K) | 1 | External pull-up for button |
+| Resistor (10K), capacitor (1 uF) | 1 each | Optional hardware debounce for the button |
 | Breadboard + jumper wires | 1 set | Standard full-size breadboard |
 
 ## Setting Up STM32CubeIDE
@@ -98,18 +99,17 @@ st-flash --reset write Debug/firmware.bin 0x08000000
 
 ### Why CubeIDE + HAL for This Course
 
-The [Embedded Programming: STM32](/education/embedded-programming-stm32/) course used the bare toolchain: arm-none-eabi-gcc, OpenOCD, Makefiles, and direct register access. That approach teaches you what every bit in every register does. For interfacing, the priorities shift. You are wiring multiple external devices, configuring several peripherals at once, and spending most of your time on device driver logic rather than initialization boilerplate. CubeIDE with CubeMX gives you:
+The [Embedded Programming: STM32](/education/embedded-programming-stm32/) course wrote directly to the registers, the control words inside the chip. That teaches what every bit does, but it is slow when a project has several external devices. In this course the time should go to the devices, so two tools from ST do the setup work:
 
-- **Visual pin assignment**: select PA1 as GPIO_Output, see conflicts highlighted immediately
-- **HAL code generation**: correct initialization sequences from your configuration
-- **Integrated debugger**: click-to-set breakpoints, live variable watch, SWV trace
-- **One installation**: compiler, debugger, CubeMX, and HAL libraries bundled together
+- STM32CubeMX is a drawing of the chip. You click a pin, choose its job, and the tool warns you when two jobs need the same pin.
+- From that drawing it writes the setup code. The code uses the HAL (hardware abstraction layer), ST's library of ready functions such as `HAL_GPIO_WritePin()`.
+- STM32CubeIDE is the editor, compiler and debugger. You can stop the program at any line and read the variables.
 
-**When the bare toolchain is still the right choice:** custom bootloaders where you control every byte, safety-critical firmware that must be audited line by line, extremely tight flash constraints where HAL overhead matters (under 8 KB), and CI/CD pipelines where a headless Makefile build is simpler. Both toolchains produce the same ARM binary.
+Direct register code is still the better choice for a bootloader, for firmware that must be audited line by line, and when the program must fit in a few kilobytes of flash.
 
 ### Installing STM32CubeIDE and STM32CubeMX
 
-Starting with version 2.0, STM32CubeIDE no longer bundles CubeMX. You need to install both tools separately.
+Since version 2.0, STM32CubeIDE does not include CubeMX. Install both tools.
 
 **Step A: Install STM32CubeIDE**
 
@@ -156,13 +156,9 @@ Starting with version 2.0, STM32CubeIDE no longer bundles CubeMX. You need to in
    On first run it may download firmware packages for your target MCU family (STM32F1 in our case). This requires an internet connection.
 </Steps>
 
-:::tip[What you now have]
-**STM32CubeIDE** provides the compiler (`arm-none-eabi-gcc`), debugger (GDB), and code editor. **STM32CubeMX** provides the graphical pin configurator, clock tree setup, and HAL code generation. In versions before 2.0, CubeMX was embedded inside CubeIDE. Now they are separate applications that work together: you configure and generate code in CubeMX, then build and debug in CubeIDE.
-:::
-
 ### Creating a New Project
 
-The workflow is: create and configure the project in **CubeMX**, generate code, then **import** it into CubeIDE.
+You set up the project in **CubeMX**, generate the code, then **import** it into CubeIDE to build and debug.
 
 **In STM32CubeMX:**
 
@@ -173,25 +169,25 @@ The workflow is: create and configure the project in **CubeMX**, generate code, 
 
 3. You will see the chip pinout view. This is where you assign every pin before generating code. Configure the peripherals as described in the next section.
 
-4. After configuring all peripherals, go to the **Project Manager** tab. Set the project name to `ProximityAlarm`, choose a project location (create a dedicated subfolder for the project, not the same folder as the CubeIDE workspace), and set **Toolchain / IDE** to **STM32CubeIDE**. Click **GENERATE CODE**. If CubeMX prompts you to download the firmware package (STM32Cube FW_F1), click **Yes**. This downloads the HAL library for the STM32F1 family and only needs to happen once.
+4. When all pins are set, go to the **Project Manager** tab. Set the project name to `ProximityAlarm`, choose a project location (its own folder, not the CubeIDE workspace folder), and set **Toolchain / IDE** to **STM32CubeIDE**. Click **GENERATE CODE**. If CubeMX asks to download the firmware package (STM32Cube FW_F1), click **Yes**. This is the HAL library for the STM32F1 family, downloaded once.
 </Steps>
 
 **In STM32CubeIDE:**
 
 <Steps>
-1. **Launch STM32CubeIDE**. When it asks for a workspace folder, choose a location that is NOT inside your project folder (e.g., `~/STM32CubeIDE/workspace_2.1.0`). The workspace stores CubeIDE's internal settings; the project folder is separate.
+1. **Launch STM32CubeIDE**. For the workspace folder, choose a location that is NOT inside your project folder (e.g., `~/STM32CubeIDE/workspace_2.1.0`). The workspace holds only the settings of the IDE.
 
-2. If you see the **Information Center** welcome screen, close it (click the X on its tab) so you can see the main IDE.
+2. If you see the **Information Center** welcome screen, close its tab.
 
-3. **Import the project**: go to **File > Import**, expand **General**, select **Existing Projects into Workspace**, click **Next**. Click **Browse** next to "Select root directory" and navigate to the project folder that CubeMX generated (e.g., `~/STM32Projects/ProximityAlarm`). The project name should appear with a checkbox. Click **Finish**.
+3. **Import the project**: go to **File > Import**, expand **General**, select **Existing Projects into Workspace**, click **Next**. Click **Browse** next to "Select root directory" and choose the folder that CubeMX generated (e.g., `~/STM32Projects/ProximityAlarm`). The project name appears with a checkbox. Click **Finish**.
 
-4. If the **Project Explorer** is not visible on the left side, go to **Window > Show View > Project Explorer**. You should see your project with `Core/`, `Drivers/`, and the `.ioc` file.
+4. If the **Project Explorer** is not visible on the left, go to **Window > Show View > Project Explorer**. Your project shows `Core/`, `Drivers/`, and the `.ioc` file.
 
-5. **Build** the project by clicking the **hammer icon** in the toolbar (or Ctrl+B). The Console panel at the bottom shows the build output. You should see "0 errors, 0 warnings" on a fresh CubeMX-generated project.
+5. **Build** the project with the **hammer icon** in the toolbar (or Ctrl+B). The Console panel at the bottom should end with "0 errors, 0 warnings".
 </Steps>
 
 :::note[Reopening CubeMX to change pin configuration]
-If you need to change the peripheral configuration later, open the `.ioc` file in your project folder directly in STM32CubeMX (File > Open Existing Project, or double-click the `.ioc` file). After making changes, click **GENERATE CODE** again. CubeMX preserves your code inside the `/* USER CODE BEGIN */` and `/* USER CODE END */` markers.
+To change a pin later, open the `.ioc` file of your project in STM32CubeMX (File > Open Existing Project), make the change, and click **GENERATE CODE** again.
 :::
 
 ### CubeMX Pin Configuration
@@ -199,7 +195,7 @@ If you need to change the peripheral configuration later, open the `.ioc` file i
 <Steps>
 1. You should be on the **Pinout & Configuration** tab (the default view after creating the project). In the left panel under **System Core**, click **SYS** and set Debug to **Serial Wire**. This reserves PA13 (SWDIO) and PA14 (SWCLK) for the ST-Link.
 
-2. Still in the left panel under **System Core**, click **RCC** and set High Speed Clock (HSE) to **Crystal/Ceramic Resonator**. Now click the **Clock Configuration** tab at the top of the window. In the clock tree diagram:
+2. Now set the clock. The board has an 8 MHz crystal, called HSE (high speed external). The PLL, a circuit that multiplies a clock to a higher frequency, raises it to 72 MHz. Under **System Core**, click **RCC** and set High Speed Clock (HSE) to **Crystal/Ceramic Resonator**. Then click the **Clock Configuration** tab at the top of the window. In the clock tree diagram:
    - **PLL Source Mux**: select the **HSE** radio button (bottom path)
    - **PLLMul**: set to **x 9** (8 MHz x 9 = 72 MHz)
    - **System Clock Mux**: click the **PLLCLK** radio button (not HSI). SYSCLK should now show 72 MHz.
@@ -218,13 +214,12 @@ If you need to change the peripheral configuration later, open the `.ioc` file i
 
 5. **Configure the push button with EXTI**: click **PB12** on the chip pinout view and select **GPIO_EXTI12** from the dropdown (the pin turns green). Then go to **System Core > GPIO** in the left panel and click the **GPIO Settings** tab at the bottom. Click the **PB12** row in the list. Set **GPIO Pull-up/Pull-down** to **Pull-up** and verify that GPIO mode shows **External Interrupt Mode with Falling edge trigger detection** (button connects to GND when pressed).
 
-6. **Enable the EXTI interrupt**: go to **System Core > NVIC** and enable **EXTI line[15:10] interrupt**. Set its priority to 1 (lower than SysTick at 0).
+6. **Enable the EXTI interrupt**: go to **System Core > NVIC** (the part of the processor that decides which interrupt runs first) and enable **EXTI line[15:10] interrupt**. Set its priority to 1 (0 is the highest priority, 15 the lowest).
 
-7. **Before generating code**, click the **Project Manager** tab at the top. Verify that **Toolchain / IDE** is set to **STM32CubeIDE** (not EWARM or MDK-ARM). Set the project name and location if you have not already. Then click **GENERATE CODE** (top right corner) or go back to Pinout & Configuration and press **Ctrl+S**.
+7. Click the **Project Manager** tab and check that **Toolchain / IDE** is **STM32CubeIDE** (not EWARM or MDK-ARM). Then click **GENERATE CODE** (top right corner).
 </Steps>
 
-:::tip[Verify your configuration before generating]
-Double-check these settings in CubeMX before clicking GENERATE CODE:
+:::tip[Check before you generate]
 
 | Setting | Expected Value |
 |---------|---------------|
@@ -264,14 +259,14 @@ Double-check these settings in CubeMX before clicking GENERATE CODE:
   - ProximityAlarm.ioc
 </FileTree>
 
-All your application code goes between the `/* USER CODE BEGIN */` and `/* USER CODE END */` markers in `main.c`. CubeMX preserves these sections when you regenerate code after changing pin assignments.
+Write your code only between the `/* USER CODE BEGIN */` and `/* USER CODE END */` markers in `main.c`. CubeMX deletes everything outside them when it generates the code again.
 
 :::tip[Reference .ioc file]
-If you want to verify your configuration or start from a known-good setup, a reference CubeMX `.ioc` file for this lesson is available in the [course GitHub repository](https://github.com/SiliconWit/sensor-actuator-interfacing-stm32/tree/main/codes/lesson-01-proximity-alarm). Open it in CubeMX (File > Open Existing Project) and click GENERATE CODE to produce the full project.
+A checked `.ioc` file for this lesson is in the [course GitHub repository](https://github.com/SiliconWit/sensor-actuator-interfacing-stm32/tree/main/codes/lesson-01-proximity-alarm). Open it in CubeMX (File > Open Existing Project) and click GENERATE CODE.
 :::
 
 :::note[What is in the GitHub repository]
-The course repository contains the `.ioc` file and custom source files. The `Drivers/` and `Debug/` folders are not included because CubeMX regenerates `Drivers/` when you click GENERATE CODE, and CubeIDE regenerates `Debug/` when you build. CubeMX pulls the HAL library from the firmware package (STM32Cube FW_F1) that it downloads on first use. If you have not downloaded it yet, CubeMX will prompt you when you click GENERATE CODE. This way you always get the HAL version that matches your CubeMX installation, avoiding version mismatch issues that cause hard to trace compile errors.
+The course repository contains the `.ioc` file and the source files you write. It leaves out `Drivers/` and `Debug/`, because CubeMX writes `Drivers/` again when you click GENERATE CODE and CubeIDE writes `Debug/` again when you build. So the HAL always matches your CubeMX version.
 :::
 
 ## GPIO Output: LEDs, Relay, and Buzzer
@@ -281,7 +276,15 @@ The course repository contains the `.ioc` file and custom source files. The `Dri
 
 ### Driving an LED
 
-Each GPIO pin on the STM32F103 can source or sink up to 25 mA. A typical LED needs 10 to 20 mA. With a 3.3V output and a 2V forward voltage across the LED, a 330 ohm resistor sets the current to about 4 mA, which is visible and safe.
+An LED with no resistor draws as much current as the pin can give, and that damages the pin. Plan for about 8 mA per pin on the STM32F103. The 25 mA in the datasheet is the absolute maximum, the point where damage begins, and not a working value.
+
+A resistor in series sets the current. The pin gives 3.3 V and the LED keeps about 2 V across itself, so the resistor has the rest:
+
+$$
+I = \frac{3.3\,\text{V} - 2\,\text{V}}{330\,\Omega} \approx 4\,\text{mA}
+$$
+
+That is bright enough to see and well inside the limit.
 
 ```c title="LED control"
 // Turn on green LED (PB0)
@@ -296,7 +299,13 @@ HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_1);
 
 ### Relay Module
 
-Most single-channel relay modules are **active low**: the relay energizes when the input pin is pulled to GND. The module has an optocoupler that isolates the STM32 from the relay coil, and an on-board flyback diode to suppress the inductive spike when the coil de-energizes. The module runs on 5V (from the breadboard supply rail), but the signal input triggers at 3.3V logic levels.
+A relay coil needs far more current than a pin can give, so a relay module carries its own driver. Three facts about the module matter:
+
+- Most modules are **active low**: the relay switches on when the input pin is pulled to GND. So a pin at 0 V means ON, the opposite of an LED.
+- An optocoupler (an LED and a light sensor in one package) passes the signal as light, so no wire joins the STM32 to the coil circuit.
+- A flyback diode across the coil absorbs the voltage spike that the coil makes when its current is cut.
+
+The module runs on 5V, but its input works with 3.3V logic.
 
 ```c title="Relay control"
 // Activate relay (active low)
@@ -308,13 +317,13 @@ HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_SET);
 
 ### Buzzer Tone Generation
 
-A passive buzzer needs an AC signal to produce sound. Toggling a GPIO pin at a fixed frequency generates a square wave. For a simple alarm, 2 kHz is a good starting point. We will vary the frequency in the final project to indicate distance.
+A passive buzzer is a small loudspeaker: it makes sound only while its voltage keeps changing. Switching a pin on and off at a fixed rate gives a square wave, and the rate is the pitch. For an alarm, 2 kHz is a good start. The final project changes the frequency to show distance.
 
 ```c title="Simple buzzer tone"
 void Buzzer_Beep(uint32_t frequency_hz, uint32_t duration_ms) {
     uint32_t half_period_us = 500000 / frequency_hz;
     uint32_t cycles = (frequency_hz * duration_ms) / 1000;
-    for (uint32_t i = 0; i < cycles; i++) {
+    for (uint32_t i = 0; i < 2 * cycles; i++) {  /* two toggles per cycle */
         HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_4);
         delay_us(half_period_us);
     }
@@ -322,7 +331,7 @@ void Buzzer_Beep(uint32_t frequency_hz, uint32_t duration_ms) {
 }
 ```
 
-The `delay_us` function uses the SysTick counter for microsecond delays (defined in the complete code below).
+The `delay_us` function waits for a number of microseconds. It is defined in the HC-SR04 section below.
 
 ## GPIO Input: Push Button with Debouncing
 
@@ -331,17 +340,39 @@ The `delay_us` function uses the SysTick counter for microsecond delays (defined
 
 ### The Bounce Problem
 
-Mechanical switches bounce for 1 to 10 ms after contact. During this window the signal oscillates between high and low many times. Without debouncing, a single press might register as five or ten presses.
+The two metal contacts in a switch are springs. When they meet they bounce apart and meet again, like a dropped ball, for 1 to 10 ms. In that time the signal goes high and low many times. To a processor that checks the pin millions of times a second, one press looks like five or ten presses. Removing the extra edges is called debouncing.
 
 ### Hardware Debouncing
 
-An RC low-pass filter smooths the bounces. Place a 10K resistor in series with the button and a 100 nF capacitor from the GPIO pin to ground. The time constant is R x C = 10K x 100nF = 1 ms, which filters out bounces shorter than about 1 ms. A Schmitt trigger input (which the STM32 GPIO already has) cleans up the slow rising edge that the RC filter produces.
+A capacitor across the button makes the pin voltage slow, so it cannot follow the bounces.
 
-For this project, the STM32's built-in Schmitt trigger inputs are sufficient when combined with software debouncing.
+```text
+ 3.3 V
+   │
+ [10K]  pull-up resistor R
+   │
+   ├────────┬──────► PB12
+   │        │
+ Button   [1 uF]  capacitor C
+   │        │
+  GND      GND
+```
+
+When the contacts close, the capacitor empties through them almost at once and the pin reads low. Each time the contacts bounce open, the capacitor refills through R, slowly. The time constant $RC$ sets how slowly, and the pin reads high again only when the voltage passes about 65% of the supply, which takes $1.05 \times RC$.
+
+So $RC$ must be at least as long as the longest bounce, 10 ms:
+
+$$
+RC = 10\,\text{k}\Omega \times 1\,\mu\text{F} = 10\,\text{ms}, \qquad 1.05 \times 10\,\text{ms} = 10.5\,\text{ms}
+$$
+
+No gap inside a 10 ms bounce lasts 10.5 ms, so the pin sees one clean edge. A 100 nF capacitor gives only 1 ms and removes only the shortest bounces. Switch the internal pull-up off when you fit this circuit, so that R is exactly 10K. The STM32 input is a Schmitt trigger (an input with two separate switching levels), so the slow rise does not confuse it.
+
+The project below uses the internal pull-up and software debouncing, and needs no extra parts.
 
 ### Software Debouncing
 
-The simplest approach: record the time of the last valid press and ignore any edges within a debounce window (50 ms works well).
+Record the time of the last accepted press and ignore every edge that arrives within 50 ms of it. That window is longer than any bounce and shorter than any two real presses.
 
 ```c title="Software debounce in interrupt callback"
 volatile uint32_t last_button_tick = 0;
@@ -363,18 +394,20 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 <InArticleAd />
 
 
-Polling a button in the main loop wastes CPU cycles and can miss short presses if the loop is busy. The STM32's EXTI controller connects each GPIO pin to a dedicated interrupt line. When the pin sees a falling edge (button pressed, pulled to GND), the NVIC fires the interrupt handler immediately.
+A program can poll the button: read the pin again and again in the main loop. But this alarm spends up to 50 ms inside one buzzer beep, and a short press in that time is lost. An interrupt works like a doorbell. You do not walk to the door every minute to look. The bell calls you.
 
-CubeMX already configured PB12 as EXTI12 with a falling-edge trigger. The generated code in `stm32f1xx_it.c` calls `HAL_GPIO_EXTI_IRQHandler()`, which clears the pending flag and calls `HAL_GPIO_EXTI_Callback()`. You override the callback (shown above) in `main.c`.
+The EXTI (external interrupt) controller joins each GPIO pin to an interrupt line. When PB12 sees a falling edge (button pressed, pin pulled to GND), the processor stops the main loop, runs a short function, and returns.
 
-**NVIC priority:** The STM32F103 uses 4 bits for priority (0 to 15, where 0 is highest). SysTick defaults to priority 0. We set EXTI to priority 1 so it does not preempt the system tick, but still responds faster than any main-loop polling.
+CubeMX already set PB12 as EXTI12 with a falling-edge trigger. The generated code in `stm32f1xx_it.c` calls `HAL_GPIO_EXTI_IRQHandler()`, which clears the interrupt flag and calls `HAL_GPIO_EXTI_Callback()`. You write that callback (shown above) in `main.c`.
+
+**Priority.** A priority is a number from 0 to 15, and 0 is the highest. In a CubeMX project for the F1, SysTick, the 1 ms timer that drives `HAL_GetTick()` and `HAL_Delay()`, runs at the lowest priority (15). The button has priority 1, so while the callback runs, the 1 ms count stands still. That is safe here because the callback only reads `HAL_GetTick()` and never waits for it to change.
 
 ## HC-SR04 Ultrasonic Sensor
 
 <InArticleAd />
 
 
-The HC-SR04 measures distance by sending a 40 kHz ultrasonic burst and timing the echo return. The interface is simple:
+The HC-SR04 sends a burst of 40 kHz sound, too high to hear, and times the echo. The board does four things:
 
 <Steps>
 1. **Send a trigger pulse**: drive the Trigger pin HIGH for at least 10 microseconds, then LOW.
@@ -383,16 +416,18 @@ The HC-SR04 measures distance by sending a 40 kHz ultrasonic burst and timing th
 
 3. **Measure the pulse width**: the duration of the Echo HIGH pulse, in microseconds, gives the round-trip time.
 
-4. **Calculate distance**: distance in cm = (pulse width in us) / 58. This uses the speed of sound at 343 m/s and accounts for the round trip.
+4. **Calculate distance**: $d_{\text{cm}} = t_{\text{echo}} / 58$, with the pulse width $t_{\text{echo}}$ in microseconds. Sound travels at 343 m/s. For 1 cm of distance it travels 2 cm, out and back, which takes $0.02\,\text{m} / 343\,\text{m/s} = 58\,\mu\text{s}$.
 </Steps>
 
 ### Wiring Notes
 
-The HC-SR04 runs on 5V. Its Echo pin outputs a 5V signal, but the pulse width is short and most STM32F103 GPIO pins are 5V tolerant (check the datasheet for "FT" marking on PA2). If you want extra safety, add a voltage divider (1K + 2K) on the Echo line to bring it down to 3.3V.
+The HC-SR04 runs on 5V and its Echo pin gives a 5V signal. Some STM32F103 pins accept 5V (marked "FT", five volt tolerant, in the datasheet pin table), but PA0 to PA7 do not, so PA2 must not see 5V.
 
-### Microsecond Delay Using SysTick
+Two resistors in series share a voltage in proportion to their values. Put 1K from Echo to PA2 and 2K from PA2 to GND. PA2 then sees $5\,\text{V} \times 2/3 \approx 3.3\,\text{V}$. Another option is to move Echo to a 5V tolerant pin such as PB10.
 
-The HAL provides `HAL_Delay()` with 1 ms resolution. For the 10 us trigger pulse and echo timing, we need microsecond precision. The DWT (Data Watchpoint and Trace) cycle counter gives us that:
+### Microsecond delay with the DWT counter
+
+`HAL_Delay()` counts in steps of 1 ms. The 10 us trigger pulse and the echo need steps of 1 us. The DWT (Data Watchpoint and Trace) unit of the processor has a counter that adds 1 on every clock cycle, 72 million times a second, so 72 counts are 1 us:
 
 ```c title="Microsecond delay using DWT"
 void DWT_Init(void) {
@@ -445,30 +480,38 @@ float HCSR04_ReadDistance_cm(void) {
 <InArticleAd />
 
 
+The sensor side. The two resistors bring the 5 V echo down to 3.3 V at PA2.
+
 ```text
- Proximity Alarm Wiring
- ┌──────────────┐
- │  Blue Pill   │     ┌──────────┐
- │  (STM32F103) │     │ HC-SR04  │
- │         PA1  ├────>│ Trig     │
- │         PA2  │<────┤ Echo     │
- │              │     │ VCC──5V  │
- │              │     │ GND──GND │
- │              │     └──────────┘
- │         PA3  ├────>┤ Relay IN │
- │         PA4  ├────>┤ Buzzer + │
- │         PB0  ├──[R]──┤> Green LED
- │         PB1  ├──[R]──┤> Red LED
- │        PB12  ├──┤BTN├── GND
- │              │
- │  PA13/PA14   ├──── ST-Link SWD
- └──────────────┘
+ ┌────────────┐              ┌──────────┐
+ │ Blue Pill  │              │ HC-SR04  │
+ │        PA1 ├─────────────►│ Trig     │
+ │        PA2 │◄───┬──[1K]───┤ Echo     │
+ │            │    │         │      VCC ├── 5V
+ │            │   [2K]       │      GND ├── GND
+ │            │    │         └──────────┘
+ └────────────┘   GND
+  5 V x 2K / (1K + 2K) = 3.3 V at PA2
+```
+
+The outputs and the button.
+
+```text
+ ┌────────────┐
+ │ Blue Pill  │
+ │        PA3 ├────► Relay IN (0 V = on)
+ │        PA4 ├────► Buzzer +
+ │        PB0 ├──[330R]──► Green LED ── GND
+ │        PB1 ├──[330R]──► Red LED ── GND
+ │       PB12 ├──── Button ──── GND
+ │  PA13/PA14 ├──── ST-Link (debugger)
+ └────────────┘
 ```
 
 | Blue Pill Pin | Connection | Notes |
 |---------------|------------|-------|
 | PA1 | HC-SR04 Trig | 3.3V logic, sensor accepts it |
-| PA2 | HC-SR04 Echo | 5V tolerant pin (FT). Add 1K+2K divider for extra safety |
+| PA2 | HC-SR04 Echo | Not 5V tolerant. Connect through the 1K+2K divider |
 | PA3 | Relay module IN | Active low. Module VCC to 5V rail |
 | PA4 | Passive buzzer (+) | Buzzer (−) to GND |
 | PB0 | Green LED anode | Through 330 ohm resistor to GND |
@@ -559,7 +602,7 @@ float HCSR04_ReadDistance_cm(void) {
 void Buzzer_Beep(uint32_t frequency_hz, uint32_t duration_ms) {
     uint32_t half_period_us = 500000 / frequency_hz;
     uint32_t cycles = (frequency_hz * duration_ms) / 1000;
-    for (uint32_t i = 0; i < cycles; i++) {
+    for (uint32_t i = 0; i < 2 * cycles; i++) {  /* two toggles per cycle */
         HAL_GPIO_TogglePin(GPIOA, GPIO_PIN_4);
         delay_us(half_period_us);
     }
@@ -651,15 +694,15 @@ int main(void) {
 ### How the Code Works
 
 <Steps>
-1. **DWT_Init** enables the cycle counter for microsecond-accurate timing. This counter runs at the core clock speed (72 MHz) and wraps around every ~59 seconds, which is more than enough for our measurements.
+1. **DWT_Init** starts the cycle counter. It counts at 72 MHz and returns to zero about every 59 seconds. The subtraction `DWT->CYCCNT - start` still gives the right answer across that return, because both numbers are unsigned 32-bit.
 
-2. **HCSR04_ReadDistance_cm** sends a 10 us trigger pulse, measures the echo pulse width using the cycle counter, and converts to centimeters. Timeouts prevent the function from blocking if the sensor is disconnected.
+2. **HCSR04_ReadDistance_cm** sends the 10 us trigger pulse, times the echo with the cycle counter, and converts to centimeters. The two timeouts return -1 if the sensor is not connected, so the program never waits forever.
 
-3. **UpdateAlarmOutputs** checks the distance against the threshold and drives all outputs accordingly. When disarmed, all outputs turn off and the on-board LED blinks.
+3. **UpdateAlarmOutputs** compares the distance with 20 cm and sets every output. When the alarm is disarmed, all outputs are off and the on-board LED blinks.
 
-4. **HAL_GPIO_EXTI_Callback** fires on the falling edge of PB12 (button press). Software debouncing ignores presses within 50 ms of the last valid press. The `alarm_armed` flag toggles between armed and disarmed states.
+4. **HAL_GPIO_EXTI_Callback** runs on the falling edge of PB12 (button press). It ignores edges within 50 ms of the last accepted press, then changes `alarm_armed`. The word `volatile` on that variable tells the compiler that an interrupt can change it at any moment.
 
-5. **The main loop** reads the sensor every 100 ms and updates outputs. The HC-SR04 needs at least 60 ms between measurements for reliable readings, so 100 ms is a safe interval.
+5. **The main loop** reads the sensor every 100 ms. The HC-SR04 needs at least 60 ms between measurements, so that old echoes have died away.
 </Steps>
 
 ## Production Notes
@@ -669,15 +712,15 @@ int main(void) {
 
 <Card title="Moving from Breadboard to PCB" icon="setting">
 
-**ESD protection on GPIO pins.** Any pin connected to an external cable or connector is exposed to electrostatic discharge. Add TVS diodes (e.g., PESD5V0S1BA) on the HC-SR04 echo line and the button input. Cost: a few cents per pin.
+**Static discharge.** A pin that goes to a cable or connector can receive a static shock from a hand. Add TVS diodes (parts that clamp a voltage spike, e.g., PESD5V0S1BA) on the HC-SR04 echo line and the button input.
 
-**Relay flyback diode.** The relay module includes a flyback diode on the PCB. If you use a bare relay coil, you must add a 1N4148 diode across the coil (cathode to positive terminal) to absorb the inductive voltage spike when the relay turns off. For more on how diodes work in protection and rectification circuits, see [Analog Electronics: Diodes, Rectifiers, and Protection](/education/analog-electronics/diodes-rectifiers-protection/).
+**Relay flyback diode.** The relay module has a flyback diode on its board. If you use a bare relay coil, add a 1N4148 diode across the coil (cathode to the positive terminal). See [Analog Electronics: Diodes, Rectifiers, and Protection](/education/analog-electronics/diodes-rectifiers-protection/).
 
-**Sensor placement.** The HC-SR04 has a 15-degree cone angle. Mount it perpendicular to the surface you want to detect. Avoid placing it near walls or corners that create false echoes. The minimum measurable distance is about 2 cm.
+**Sensor placement.** The HC-SR04 hears inside a cone of about 15 degrees. Point it straight at the surface you want to detect, and keep it away from walls and corners that return false echoes. It cannot measure closer than about 2 cm.
 
-**Power supply decoupling.** Place 100 nF ceramic capacitors close to the VCC pin of every IC and module. The relay module draws a current spike when energizing; if this pulls the 5V rail down, it can cause the STM32 to brown out. A 470 uF electrolytic on the 5V rail helps.
+**Supply capacitors.** Place a 100 nF ceramic capacitor close to the VCC pin of every IC and module. The relay coil draws a pulse of current when it switches on. If that pulls the 5V rail down, the STM32 can reset. A 470 uF capacitor on the 5V rail prevents it.
 
-**GPIO drive strength.** CubeMX defaults to the maximum output speed. For signals that do not need fast edges (LEDs, relay), set the speed to Low. This reduces EMI and ringing on long PCB traces.
+**Output speed.** Set the GPIO output speed to Low for LEDs and the relay. Slow edges make less radio noise on long PCB traces.
 
 </Card>
 

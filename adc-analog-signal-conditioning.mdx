@@ -25,12 +25,18 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Most real-world signals are analog: temperature, light intensity, pressure, position. The STM32's 12-bit ADC converts these continuous voltages into discrete numbers your firmware can process. But raw sensor signals are often noisy, weakly driven, or outside the ADC's input range. This lesson covers the full path from sensor to digital value: voltage dividers, RC filters, op-amp buffers, and the ADC in single, continuous, and DMA scan modes. The project ties it all together into an environmental monitor that reads three analog channels simultaneously. #STM32 #ADC #SignalConditioning
+A temperature reading jumps by two degrees each time a relay switches. A light sensor reads differently when you change the order of the channels. A thermistor shows 29 degrees on a hot day and never more. In each case the program is correct and the fault is in the path between the sensor and the ADC (analog-to-digital converter), the part of the chip that turns a voltage into a number. This lesson follows that path: voltage dividers, RC filters, op-amp buffers, and the three ways to run the STM32 ADC. The project is an environmental monitor that reads three analog channels. #STM32 #ADC #SignalConditioning
 
 ## What We Are Building
 
 <Card title="Multi-Channel Environmental Monitor" icon="star">
-An environmental monitoring system that reads temperature (NTC thermistor), ambient light (LDR), and a user-adjustable threshold (potentiometer) through three ADC channels. The ADC runs in continuous scan mode with DMA, so the CPU never has to wait for conversions. Temperature is computed using the Steinhart-Hart equation. An LED bar graph (5 LEDs) shows the temperature level visually. The potentiometer sets an alarm threshold: when the temperature exceeds it, the on-board LED blinks. All readings print to a serial terminal over UART2 at 115200 baud.
+A monitor that reads three things through three ADC channels:
+
+- temperature, from an NTC thermistor (a resistor whose resistance falls as it warms)
+- light, from an LDR (a resistor whose resistance falls in light)
+- an alarm level, set by hand with a potentiometer
+
+The chip converts the three channels again and again and copies each result into memory by itself, so the program never waits. Five LEDs show the temperature as a bar. When the temperature passes the alarm level, the on-board LED blinks. All readings go to a serial terminal at 115200 baud.
 </Card>
 
 **Project specifications:**
@@ -55,8 +61,8 @@ An environmental monitoring system that reads temperature (NTC thermistor), ambi
 
 | Component | Quantity | Notes |
 |-----------|----------|-------|
-| Blue Pill (STM32F103C8T6) | 1 | From Lesson 1 |
-| ST-Link V2 clone | 1 | From Lesson 1 |
+| Blue Pill (STM32F103C8T6) | 1 | Same board as the GPIO lesson |
+| ST-Link V2 clone | 1 | Same as the GPIO lesson |
 | NTC 10K thermistor | 1 | B-value ~3950K |
 | LDR (photoresistor) | 1 | Resistance varies with light |
 | Potentiometer (10K) | 1 | Linear taper |
@@ -67,58 +73,57 @@ An environmental monitoring system that reads temperature (NTC thermistor), ambi
 | LEDs (5x, any color) | 5 | Bar graph display |
 | Resistors (330 ohm) | 5 | LED current limiting |
 | USB-to-serial adapter | 1 | For UART2 output (or use SWV) |
-| Breadboard + jumper wires | 1 set | From Lesson 1 |
+| Breadboard + jumper wires | 1 set | Same as the GPIO lesson |
 
 ## STM32 ADC Architecture
 
 <InArticleAd />
 
 
-The STM32F103C8T6 has two ADC peripherals (ADC1 and ADC2), each with 12-bit resolution and up to 1 MHz sample rate. For a deeper look at how analog-to-digital converters work internally, including quantization, sampling theory, and DAC counterparts, see [Digital Electronics: ADC and DAC Fundamentals](/education/digital-electronics/adc-dac-fundamentals/). Key parameters you need to understand before configuring the ADC:
+An ADC is a ruler for voltage. The STM32F103 ruler has 4096 marks between 0 V and VDDA, the supply of the analog part of the chip. A resistance from a sensor must first become a voltage, then be cleaned, then measured:
+
+```text
+ ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌───────┐
+ │  Sensor  │  │ Voltage  │  │ RC low-  │  │ STM32 │
+ │ (NTC,LDR)├─>│ divider  ├─>│ pass     ├─>│ ADC   │
+ │resistance│  │ voltage  │  │ filter   │  │ number│
+ └──────────┘  └──────────┘  └──────────┘  └───────┘
+```
+
+The STM32F103C8T6 has two ADCs (ADC1 and ADC2). How a converter works inside is covered in [Digital Electronics: ADC and DAC Fundamentals](/education/digital-electronics/adc-dac-fundamentals/). To set one up you need these values:
 
 | Parameter | Value | Why It Matters |
 |-----------|-------|---------------|
-| Resolution | 12 bits | 4096 steps from 0 to VDDA |
-| Reference voltage (VDDA) | 3.3V | Full scale. 1 LSB = 3.3V / 4096 = 0.806 mV |
-| Input impedance | Varies with sampling time | Short sampling time requires low source impedance |
-| Sampling time | 1.5 to 239.5 ADC clock cycles | Longer time allows higher impedance sources |
-| ADC clock | 14 MHz maximum | Derived from APB2 with prescaler /2, /4, /6, or /8 |
+| Resolution | 12 bits | $2^{12} = 4096$ steps from 0 to VDDA |
+| Reference voltage (VDDA) | 3.3V | One step (1 LSB) = 3.3V / 4096 = 0.806 mV |
+| Sampling time | 1.5 to 239.5 ADC clock cycles | How long the ADC looks at the pin before it converts |
+| Source resistance allowed | About 0.4K to 50K | Depends on the sampling time (see below) |
+| ADC clock | 14 MHz maximum | Taken from the 72 MHz bus clock, divided by 2, 4, 6, or 8 |
 | Conversion time | Sampling time + 12.5 cycles | At 12 MHz: 239.5 + 12.5 = 252 cycles = 21 us per channel |
 
-```text
- Signal Conditioning Pipeline
- ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌───────┐
- │  Sensor  │  │ Voltage  │  │ RC Low-  │  │ STM32 │
- │ (NTC,LDR)├─>│ Divider  ├─>│ Pass     ├─>│ ADC   │
- │          │  │ 3.3V ref │  │ Filter   │  │ 12-bit│
- └──────────┘  └──────────┘  └──────────┘  └───────┘
-
- Voltage Divider:       RC Filter:
- 3.3V ─[R_fixed]─┬─     Signal ─[R1 1K]─┬── ADC_IN
-                  │              [C1 100nF]
- Sensor ──────────┘                      │
-                  └─ ADC_IN              GND
-```
+**4096 or 4095?** The step is $V_{ref} / 4096$, and the largest code is 4095, because the codes start at 0. The code in this lesson converts with `/ 4095.0f`, as much published code does. That reads about 0.02% high (less than 1 mV at full scale), which is far below the other errors here: the resistors alone are 1% or 5% parts.
 
 ### Input Impedance and Sampling Time
 
-The ADC input has a sample-and-hold capacitor (about 8 pF internally). During the sampling phase, this capacitor must charge to the input voltage through the source impedance. The datasheet recommends keeping the source impedance below 10K ohm for accurate readings. Longer sampling times allow higher source impedance because the capacitor has more time to settle.
+Inside the ADC is a small capacitor (about 8 pF) that works like a cup. In the sampling time the cup fills from the pin. Then the pin is disconnected and the ADC measures the cup. The resistance of your source is the pipe that fills the cup, and a high resistance is a narrow pipe: if the sampling time is short, the cup is not yet full and the reading is wrong.
 
-For our sensors, a 239.5-cycle sampling time is generous but ensures accuracy even with the high impedance of the thermistor voltage divider (5K Thevenin equivalent). At 12 MHz ADC clock, each channel takes 21 us, and three channels complete in 63 us. That is fast enough for environmental monitoring.
+So the source resistance that the STM32F103 accepts depends on the sampling time: about 0.4K at 1.5 cycles and about 50K at 55.5 cycles.
+
+The thermistor divider here acts as a 5K source (two 10K resistors side by side), and 239.5 cycles is far more than it needs. At a 12 MHz ADC clock each channel takes 21 us and three channels take 63 us, fast enough for a room that changes over minutes.
 
 ## Single Channel Conversion: Reading the Potentiometer
 
 <InArticleAd />
 
 
-The simplest ADC usage reads one channel and waits for the result. Connect the potentiometer with its outer pins to 3.3V and GND, and the wiper to PA0.
+The simplest way reads one channel and waits for the result. This is called polling. Connect the outer pins of the potentiometer to 3.3V and GND, and its middle pin (the wiper) to PA0.
 
 ### CubeMX Configuration for Single Channel
 
 <Steps>
 1. **Analog > ADC1**: enable **IN0** (PA0). Set the sampling time to 239.5 cycles.
 
-2. **ADC Settings**: keep the default mode (single conversion, no scan, no continuous). This is the simplest starting point.
+2. **ADC Settings**: keep the default mode (single conversion, no scan, no continuous).
 
 3. **Generate code** and open `main.c`.
 </Steps>
@@ -140,7 +145,7 @@ while (1) {
 }
 ```
 
-This works but blocks the CPU during conversion. For multiple channels, we need scan mode with DMA.
+This works, but the program stands still while it waits for each conversion. Three channels need a better way, shown in the DMA section.
 
 ## Voltage Divider Sensors
 
@@ -149,41 +154,43 @@ This works but blocks the CPU during conversion. For multiple channels, we need 
 
 ### NTC Thermistor
 
-An NTC (Negative Temperature Coefficient) thermistor decreases in resistance as temperature rises. A 10K NTC has 10K ohm at 25 degrees C, about 27K at 0 degrees C, and about 4K at 50 degrees C.
+An ADC measures voltage, and a thermistor gives resistance. A voltage divider changes one into the other: two resistors in series share the supply in proportion to their values.
 
-Place the thermistor in a voltage divider with a fixed 10K resistor:
+The resistance of an NTC (negative temperature coefficient) thermistor falls as it warms. A 10K NTC has 10K at 25 degrees C, about 34K at 0 degrees C, and about 3.6K at 50 degrees C (for a B-value of 3950).
 
+Put the thermistor on top and a fixed 10K resistor below:
+
+```text
+ 3.3V ── [NTC thermistor] ──┬── PA1 (ADC channel 1)
+                            │
+                       [10K fixed]
+                            │
+                           GND
 ```
-3.3V --- [NTC Thermistor] ---+--- PA1 (ADC Channel 1)
-                              |
-                         [10K fixed]
-                              |
-                             GND
-```
 
-The voltage at PA1 is:
+The voltage at PA1 is the share of the fixed resistor:
 
 $$
 V_{ADC} = 3.3 \times \frac{R_{fixed}}{R_{NTC} + R_{fixed}}
 $$
 
-At 25 degrees C: $V_{ADC} = 3.3 \times \frac{10000}{10000 + 10000} = 1.65$ V (mid-range, which maximizes sensitivity).
+At 25 degrees C: $V_{ADC} = 3.3 \times \frac{10000}{10000 + 10000} = 1.65$ V, the middle of the range. As the room warms, $R_{NTC}$ falls and the voltage rises.
 
 ### Steinhart-Hart Equation
 
-Converting the ADC reading to temperature requires the Steinhart-Hart equation, which models the NTC resistance-temperature relationship:
+The resistance of a thermistor does not fall in a straight line, so the program needs a formula to go from resistance to temperature. The Steinhart-Hart equation is the accurate one:
 
 $$
 \frac{1}{T} = A + B \cdot \ln(R) + C \cdot (\ln(R))^3
 $$
 
-where $T$ is in Kelvin. For a typical 10K NTC with B-value of 3950K, the simplified Beta equation is often accurate enough:
+Here $T$ is the temperature in kelvin, $R$ is the resistance in ohm, $\ln$ is the natural logarithm, and $A$, $B$, $C$ are three constants from the thermistor datasheet. For room temperatures a shorter form, the Beta equation, is accurate enough and needs one constant:
 
 $$
 \frac{1}{T} = \frac{1}{T_0} + \frac{1}{B} \cdot \ln\left(\frac{R}{R_0}\right)
 $$
 
-where $T_0 = 298.15$ K (25 degrees C), $R_0 = 10000$ ohm, and $B = 3950$.
+where $R_0 = 10000$ ohm is the resistance at $T_0 = 298.15$ K (25 degrees C), and $B = 3950$ K is the B-value of the part. The code first solves the divider for $R$, then uses this equation:
 
 ```c title="Temperature calculation"
 float ADC_To_Temperature(uint32_t adc_value) {
@@ -203,23 +210,23 @@ float ADC_To_Temperature(uint32_t adc_value) {
 
 ### LDR (Light Dependent Resistor)
 
-An LDR varies from about 1M ohm in darkness to about 100 ohm in bright light. Use a 10K fixed resistor in the same voltage divider configuration:
+An LDR goes from about 1M ohm in darkness to about 100 ohm in bright light. Use the same divider with a 10K fixed resistor:
 
-```
-3.3V --- [LDR] ---+--- PA4 (ADC Channel 4)
-                   |
-              [10K fixed]
-                   |
-                  GND
+```text
+ 3.3V ── [LDR] ──┬── PA4 (ADC channel 4)
+                 │
+            [10K fixed]
+                 │
+                GND
 ```
 
-Converting to approximate lux is empirical. A rough formula for a typical LDR:
+More light gives a lower $R_{LDR}$ and a higher voltage. There is no exact formula from resistance to lux, the unit of light level. First solve the divider for the resistance, then use a rough rule for a typical LDR (resistance in ohm):
 
 $$
-\text{lux} \approx 500 \times \left(\frac{3.3 \times R_{fixed}}{V_{ADC} \times (R_{LDR} + R_{fixed})} \right)^{-1.4}
+R_{LDR} = R_{fixed} \times \frac{3.3 - V_{ADC}}{V_{ADC}}, \qquad \text{lux} \approx \frac{500000}{R_{LDR}}
 $$
 
-In practice, you calibrate against a known light source. For this project, we display the raw percentage (0 to 100%) and a rough lux estimate.
+For a real value you must calibrate against a known light. This project shows the raw percentage (0 to 100%) and the rough lux estimate.
 
 ```c title="Light level calculation"
 float ADC_To_LightPercent(uint32_t adc_value) {
@@ -241,65 +248,77 @@ float ADC_To_Lux_Approx(uint32_t adc_value) {
 <InArticleAd />
 
 
-For a broader treatment of sensor conditioning techniques, including amplification, filtering, and level shifting, see [Analog Electronics: Sensors and Signal Conditioning](/education/analog-electronics/sensors-signal-conditioning/).
+Signal conditioning means preparing a signal before the ADC measures it. This project uses two steps. More methods are in [Analog Electronics: Sensors and Signal Conditioning](/education/analog-electronics/sensors-signal-conditioning/).
 
 ### RC Low-Pass Filter
 
-Analog signals pick up noise from nearby digital switching, power supply ripple, and electromagnetic interference. A first-order RC low-pass filter attenuates noise above its cutoff frequency:
+A sensor wire picks up noise from digital pins that switch nearby. The noise is fast and the temperature is slow, so a filter can separate them. A resistor followed by a capacitor to ground passes slow changes and reduces fast ones. The reduction begins at the cutoff frequency $f_c$, in hertz, with $R$ in ohm and $C$ in farad:
 
 $$
 f_c = \frac{1}{2\pi RC}
 $$
 
-For temperature monitoring, the signal changes slowly (seconds). A cutoff frequency of 1.6 kHz (R = 1K, C = 100 nF) removes high-frequency noise while passing the sensor signal through with no visible lag. Place the filter between the voltage divider output and the ADC input pin. For more on filter design and frequency response analysis, see [Analog Electronics: Filters and Frequency Response](/education/analog-electronics/filters-frequency-response/).
+With $R = 1\,\text{k}\Omega$ and $C = 100\,\text{nF}$ the cutoff is 1.6 kHz. A room temperature changes over seconds, so it passes with no visible delay. Put the filter between the divider and the ADC pin:
 
+```text
+ Divider output ── [1K] ──┬── PA1 (to ADC)
+                          │
+                      [100 nF]
+                          │
+                         GND
 ```
-Voltage divider output --- [1K] ---+--- PA1 (to ADC)
-                                    |
-                               [100 nF]
-                                    |
-                                   GND
-```
+
+The 5K of the divider is in series with the 1K, so without a buffer the real cutoff is about 265 Hz. That is still far above the signal. See [Analog Electronics: Filters and Frequency Response](/education/analog-electronics/filters-frequency-response/).
 
 ### Op-Amp Buffer (LM358 Voltage Follower)
 
-The thermistor voltage divider has a Thevenin output impedance of about 5K ohm (two 10K resistors in parallel). While the long ADC sampling time handles this, a voltage follower guarantees the source impedance is under 100 ohm regardless of the sensor.
+The thermistor divider is a 5K source. The long sampling time handles that, but a buffer removes the problem for any sensor. A voltage follower is an op-amp (an amplifier chip) with its output wired back to its minus input. Its output copies the input voltage, takes almost no current from the sensor, and can give milliamps to fill the ADC capacitor quickly.
 
-The LM358 is a dual op-amp that runs on a single 3.3V supply. Wire one half as a voltage follower:
+The LM358 holds two op-amps and runs on one supply. Power it from the 5V pin (the note below gives the reason) and wire one half as a follower:
 
+```text
+ Divider output ──────► (+) ┌───────┐
+                            │ LM358 ├──┬──► PA1 (to ADC)
+                   ┌──► (−) └───────┘  │
+                   └───────────────────┘
+      the output is wired back to the minus input
 ```
-Voltage divider output ---> (+) LM358
-                             (−) <--- output ---> PA1 (to ADC)
-```
 
-The output follows the input exactly, but can supply milliamps of current to charge the ADC sampling capacitor instantly. The second op-amp in the LM358 package can buffer the LDR channel. For more on op-amp configurations including inverting, non-inverting, and differential amplifiers, see [Analog Electronics: Operational Amplifiers](/education/analog-electronics/operational-amplifiers/).
+The second op-amp in the package can buffer the LDR channel. Other op-amp circuits are in [Analog Electronics: Operational Amplifiers](/education/analog-electronics/operational-amplifiers/).
 
-**Rail-to-rail note.** The LM358 output cannot swing all the way to the positive rail. On a 3.3V supply, the maximum output is about 2.0 to 2.5V (depends on load). This means your ADC will never see voltages above about 2.5V from the buffered output. For a temperature sensor that operates in the 1.0 to 2.5V range, this is acceptable. If you need full 0 to 3.3V swing, use a rail-to-rail op-amp like the MCP6002 or TLV2372 instead.
+**Why 5V.** The LM358 cannot work closer than about 1.5V to its positive supply.
+
+- On a 3.3V supply its limit is about 1.8V. The thermistor divider gives 1.8V at about 29 degrees C, so the reading would stop rising there.
+- On the 5V supply the limit is about 3.5V, which covers the full 0 to 3.3V range. A follower never gives more than its input (at most 3.3V), so the ADC pin stays safe.
+
+To run the buffer from 3.3V, use a rail-to-rail op-amp (one that works up to its supply), such as the MCP6002 or TLV2372.
 
 ## Multi-Channel Scan Mode with DMA
 
 <InArticleAd />
 
 
-Reading three channels one at a time with polling is wasteful. The STM32 ADC supports scan mode, where it converts a sequence of channels automatically. Combined with DMA (Direct Memory Access), the conversion results are transferred to a memory buffer without any CPU intervention.
+Polling three channels one at a time keeps the program waiting. Two features of the chip remove the waiting:
+
+- In scan mode the ADC converts a list of channels one after another by itself. In continuous mode it starts the list again when it ends.
+- The ADC has one result register, so each new result overwrites the last one. DMA (direct memory access) is a part of the chip that copies each result into an array in memory as soon as it is ready, with no program code. It works like a conveyor belt between the ADC and the array.
 
 ```text
- ADC Continuous Scan + DMA
  ┌───────────────────────────────┐
- │  ADC1 Scan Sequence           │
- │  CH0──>CH1──>CH4──>CH0──>... │
- │  (pot) (NTC) (LDR)  repeat   │
+ │  ADC1 scan list               │
+ │  CH0──>CH1──>CH4──>CH0──>...  │
+ │  (pot) (NTC) (LDR)  repeat    │
  └──────────┬────────────────────┘
-            │ DMA1 Channel 1
-            v (automatic transfer)
+            │ DMA copies each result
+            v
  ┌──────────────────────┐
- │  adc_buffer[3]       │
- │  [0] = pot  (PA0)    │  CPU reads
- │  [1] = temp (PA1)    │  buffer at
- │  [2] = light(PA4)    │  any time
+ │  adc_dma_buf[3]      │
+ │  [0] = pot   (PA0)   │  the program
+ │  [1] = temp  (PA1)   │  reads it at
+ │  [2] = light (PA4)   │  any time
  └──────────────────────┘
-  Circular mode: DMA restarts
-  after 3 transfers, zero CPU
+  Circular mode: after 3 copies the
+  DMA starts again at [0]
 ```
 
 ### CubeMX Configuration for DMA Scan Mode
@@ -309,7 +328,7 @@ Reading three channels one at a time with polling is wasteful. The STM32 ADC sup
 
 2. **ADC1 Parameter Settings**: set Scan Conversion Mode to **Enabled**, Continuous Conversion Mode to **Enabled**, Number of Conversions to **3**. Configure the rank sequence: Rank 1 = Channel 0 (pot), Rank 2 = Channel 1 (thermistor), Rank 3 = Channel 4 (LDR).
 
-3. **DMA Settings tab for ADC1**: click **Add** and select ADC1. Set Mode to **Circular**, Data Width to **Half Word** (16-bit), and enable Memory increment. Circular mode means DMA restarts from the beginning of the buffer automatically.
+3. **DMA Settings tab for ADC1**: click **Add** and select ADC1. Set Mode to **Circular**, Data Width to **Half Word** (16 bits, enough for a 12-bit result), and enable Memory increment, so that each result goes to the next place in the array.
 
 4. **Connectivity > USART2**: enable in Asynchronous mode, 115200 baud, 8N1. This uses PA2 (TX) and PA3 (RX).
 
@@ -320,7 +339,7 @@ Reading three channels one at a time with polling is wasteful. The STM32 ADC sup
 
 ### DMA Buffer
 
-DMA needs a memory buffer that it writes to continuously. Declare it as a global array:
+DMA needs an array to write into. Declare it as a global array. The word `volatile` tells the compiler that the values change without any program line writing them:
 
 ```c title="DMA buffer declaration"
 /* USER CODE BEGIN PV */
@@ -336,14 +355,14 @@ HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buf, 3);
 /* USER CODE END 2 */
 ```
 
-From this point, `adc_dma_buf` is updated continuously by hardware. The CPU can read the values at any time without starting a conversion or waiting.
+From this point the hardware keeps `adc_dma_buf` up to date. The program reads the newest values at any time and never waits.
 
 ## Printf Over UART
 
 <InArticleAd />
 
 
-To print readings to a serial terminal, redirect `printf` to UART2 by overriding `_write`:
+On a PC, `printf` writes to the screen. A microcontroller has no screen, so you tell `printf` where to send its characters. It calls a function named `_write`. Define that function to send the characters out of UART2:
 
 ```c title="Printf redirection"
 /* USER CODE BEGIN 0 */
@@ -357,7 +376,7 @@ int _write(int file, char *ptr, int len) {
 /* USER CODE END 0 */
 ```
 
-In the project settings, enable "Use float with printf" under **C/C++ Build > Settings > MCU Settings** so that `%f` format works with floating point values.
+In the project settings, enable "Use float with printf" under **C/C++ Build > Settings > MCU Settings**. Without it, `%f` prints nothing.
 
 ## Wiring Diagram
 
@@ -377,7 +396,7 @@ In the project settings, enable "Use float with printf" under **C/C++ Build > Se
 | PB4 | LED bar 4 | Through 330 ohm to GND |
 | PB5 | LED bar 5 (highest) | Through 330 ohm to GND |
 | PC13 | On-board LED | Active low, alarm indicator |
-| 3.3V | Sensor dividers, pot, LM358 VCC | Common 3.3V rail |
+| 3.3V | Sensor dividers, pot | Common 3.3V rail |
 | GND | Common ground | All GNDs connected |
 | PA13 | ST-Link SWDIO | Debug interface |
 | PA14 | ST-Link SWCLK | Debug interface |
@@ -386,7 +405,7 @@ In the project settings, enable "Use float with printf" under **C/C++ Build > Se
 
 | LM358 Pin | Connection | Notes |
 |-----------|------------|-------|
-| Pin 8 (VCC) | 3.3V | Single supply |
+| Pin 8 (VCC) | 5V | Single supply (see the rail-to-rail note) |
 | Pin 4 (GND) | GND | |
 | Pin 3 (IN1+) | Thermistor divider output | Before RC filter |
 | Pin 2 (IN1−) | Pin 1 (OUT1) | Feedback for voltage follower |
@@ -583,17 +602,17 @@ int main(void) {
 ### How the Code Works
 
 <Steps>
-1. **ADC calibration** runs once at startup. The STM32F1 ADC has a built-in self-calibration routine that compensates for internal offset errors. Always call this before the first conversion.
+1. **ADC calibration** runs once at startup. The STM32F1 ADC measures its own offset error and corrects it. Call it before the first conversion.
 
-2. **HAL_ADC_Start_DMA** launches the ADC in continuous scan mode. DMA transfers each conversion result into `adc_dma_buf[0..2]` in the order defined by the scan sequence (Rank 1, 2, 3). In circular mode, DMA wraps back to index 0 after the last channel, so the buffer always contains the most recent readings.
+2. **HAL_ADC_Start_DMA** starts the continuous scan. DMA copies each result into `adc_dma_buf[0..2]` in the order of the scan list (Rank 1, 2, 3), then starts again at index 0, so the array always holds the newest readings.
 
-3. **ADC_To_Temperature** converts the raw ADC value to thermistor resistance using the voltage divider formula, then applies the Beta equation to get temperature in degrees Celsius. The function returns -999 if the ADC value is at the rail (sensor disconnected).
+3. **ADC_To_Temperature** solves the divider for the thermistor resistance, then uses the Beta equation. It returns -999 when the ADC value is at either end of the range, which means the sensor is disconnected or shorted.
 
-4. **UpdateLedBarGraph** maps the temperature to a 0 to 5 level and lights the corresponding LEDs. At 15 degrees C all LEDs are off; at 40 degrees C all five are lit.
+4. **UpdateLedBarGraph** turns the temperature into a level from 0 to 5, one LED for each 5 degrees. At 15 degrees C all LEDs are off, and at 40 degrees C all five are on.
 
-5. **CheckAlarmThreshold** maps the potentiometer voltage to a temperature threshold in the same 15 to 40 degrees C range. When the measured temperature exceeds the threshold, the on-board LED (PC13) blinks. Turning the pot clockwise raises the threshold.
+5. **CheckAlarmThreshold** turns the potentiometer voltage into an alarm level in the same 15 to 40 degrees C range. When the temperature is above it, the on-board LED (PC13) blinks.
 
-6. **The main loop** reads the DMA buffer, converts values, updates outputs, and prints to the serial terminal at 4 Hz. The DMA runs independently, so the main loop never waits for ADC conversions.
+6. **The main loop** reads the array, converts the values, sets the outputs, and prints 4 times a second.
 </Steps>
 
 ## Steinhart-Hart vs. Beta Equation
@@ -601,12 +620,11 @@ int main(void) {
 <InArticleAd />
 
 
-The full Steinhart-Hart equation uses three coefficients (A, B, C) and is accurate across a wide temperature range. The simplified Beta equation uses only one coefficient and is accurate within about 1 degree C over a 50-degree window centered on 25 degrees C. For environmental monitoring (indoor temperatures from 10 to 45 degrees C), the Beta equation is sufficient.
-
-If you need higher accuracy, use the full Steinhart-Hart coefficients from your thermistor datasheet:
+The Beta equation is accurate within about 1 degree C over a 50-degree range centered on 25 degrees C. That is enough for indoor temperatures from 10 to 45 degrees C. Outside that range, or for higher accuracy, use the full Steinhart-Hart equation with the three constants from your thermistor datasheet:
 
 ```c title="Full Steinhart-Hart (reference)"
-/* Example coefficients for a Murata NCP18XH103F03RB */
+/* Example coefficients often quoted for a generic 10K NTC.
+   Replace them with the values for your thermistor. */
 #define SH_A  0.001129148f
 #define SH_B  0.000234125f
 #define SH_C  0.0000000876741f
@@ -625,20 +643,22 @@ float SteinhartHart(float resistance) {
 
 <Card title="Moving from Breadboard to PCB" icon="setting">
 
-**ADC grounding.** The STM32F103 has separate VDDA and VSSA pins for the analog supply. On a PCB, connect VDDA to 3.3V through a ferrite bead (e.g., BLM18PG121SN1) and place a 1 uF + 100 nF capacitor pair as close to VDDA as possible. Never route digital signals under the ADC input traces.
+**Analog supply.** VDDA is the ruler of the ADC, so noise on VDDA is noise in every reading. On a PCB, feed VDDA from 3.3V through a ferrite bead (a part that blocks fast noise, e.g., BLM18PG121SN1) and place a 1 uF and a 100 nF capacitor as close to the pin as possible. Do not route digital signals under the ADC input traces.
 
-**Star ground topology.** Run separate ground traces from the analog sensors and from the digital outputs (LEDs, relay) back to a single point near the STM32 GND pin. This prevents switching current from the LEDs from injecting noise into the analog ground.
+**One ground point.** Run separate ground traces from the analog sensors and from the digital outputs (LEDs, relay) to one point near the STM32 GND pin. Then the current of the LEDs does not flow through the sensor ground and shift its voltage.
 
-**Decoupling capacitors.** Place a 100 nF ceramic capacitor within 5 mm of every IC power pin. The LM358, the STM32 VDD pins, and any sensor module VCC each need their own decoupling cap. Use 0402 or 0603 size for short trace lengths.
+**Supply capacitors.** Place a 100 nF ceramic capacitor within 5 mm of every IC power pin: the LM358, each STM32 VDD pin, and each sensor module.
 
-**Guard traces.** For high-impedance analog inputs (like the thermistor divider), surround the PCB trace with a guard ring connected to the op-amp output or to analog ground. This prevents leakage currents from adjacent traces from corrupting the measurement. A 1 nA leakage across a 10K impedance causes a 10 uV error, which is below 1 LSB, but it adds up in humid environments.
-
-**Thermal considerations.** Mount the NTC thermistor away from heat-generating components (voltage regulators, power resistors). On a PCB, the copper pour acts as a heat sink that can bias the temperature reading. Use a thermal relief pattern or mount the thermistor on a small breakout with minimal copper.
+**Heat.** Mount the thermistor away from parts that make heat, such as voltage regulators. A large area of copper also carries heat to it, so use thin traces to the thermistor.
 
 </Card>
 
 :::tip[Debugging ADC readings]
-If the ADC values seem stuck or wrong, check these common issues: (1) DMA initialization must come before ADC initialization in the CubeMX generated code, so verify the call order in `main.c`; (2) the ADC clock must not exceed 14 MHz (check the clock tree); (3) make sure VDDA is actually connected to 3.3V on your Blue Pill (some cheap clones leave this pin floating).
+If the ADC values do not change or are wrong, check three things:
+
+1. `MX_DMA_Init()` must be called before `MX_ADC1_Init()` in `main.c`.
+2. The ADC clock must not be above 14 MHz (see the clock tree).
+3. VDDA must be connected to 3.3V. Some low-cost boards leave this pin open.
 :::
 
 <SensorActuatorInterfacingStm32Comments />

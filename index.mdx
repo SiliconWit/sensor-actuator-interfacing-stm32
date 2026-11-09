@@ -76,52 +76,52 @@ Each lesson follows a consistent cycle:
 
 <CardGrid>
   <Card title="Lesson 1: GPIO and Digital Interfacing" icon="star">
-    [GPIO and Digital Interfacing](./gpio-digital-interfacing). Set up STM32CubeIDE, configure GPIO inputs and outputs with the HAL, and interface digital devices. Implement hardware debouncing, use interrupts for responsive input handling, and drive a relay module.
+    [GPIO and Digital Interfacing](/education/sensor-actuator-interfacing-stm32/gpio-digital-interfacing/). Set up STM32CubeIDE, configure GPIO inputs and outputs with the HAL, and interface digital devices. Implement hardware debouncing, use interrupts for responsive input handling, and drive a relay module.
     **Build:** Ultrasonic proximity alarm with relay trigger. **Parts:** HC-SR04, relay module, buzzer, push button.
   </Card>
 
   <Card title="Lesson 2: ADC and Analog Signal Conditioning" icon="document">
-    [ADC and Analog Signal Conditioning](./adc-analog-signal-conditioning). Configure the 12-bit ADC with single, continuous, and scan modes. Add signal conditioning circuits (voltage dividers, RC filters, op-amp buffers) to interface analog sensors cleanly.
+    [ADC and Analog Signal Conditioning](/education/sensor-actuator-interfacing-stm32/adc-analog-signal-conditioning/). Configure the 12-bit ADC with single, continuous, and scan modes. Add signal conditioning circuits (voltage dividers, RC filters, op-amp buffers) to interface analog sensors cleanly.
     **Build:** Multi-channel environmental monitor with LED bar graph. **Parts:** Thermistor (NTC 10K), LDR, potentiometer, op-amp (LM358).
   </Card>
 
   <Card title="Lesson 3: PWM, Timers, and Motor Control" icon="document">
-    [PWM, Timers, and Motor Control](./pwm-timers-motor-control). Generate PWM signals with hardware timers for servo positioning, DC motor speed control, and audio tone generation. Use input capture to measure external signals.
+    [PWM, Timers, and Motor Control](/education/sensor-actuator-interfacing-stm32/pwm-timers-motor-control/). Generate PWM signals with hardware timers for servo positioning, DC motor speed control, and audio tone generation. Use input capture to measure external signals.
     **Build:** Servo pan-tilt mount with DC motor speed control. **Parts:** 2x SG90 servo, DC motor, L298N H-bridge, potentiometers, passive buzzer.
   </Card>
 
   <Card title="Lesson 4: I2C Protocol: Sensors and Displays" icon="document">
-    [I2C Protocol: Sensors and Displays](./i2c-sensors-displays). Master I2C communication with multiple devices on a shared bus. Read environmental data, drive an OLED display, and store readings in EEPROM. Handle bus scanning, addressing, and error recovery.
+    [I2C Protocol: Sensors and Displays](/education/sensor-actuator-interfacing-stm32/i2c-sensors-displays/). Master I2C communication with multiple devices on a shared bus. Read environmental data, drive an OLED display, and store readings in EEPROM. Handle bus scanning, addressing, and error recovery.
     **Build:** Weather station with OLED display and EEPROM logging. **Parts:** BME280, SSD1306 OLED (128x64), AT24C256 EEPROM.
   </Card>
 
   <Card title="Lesson 5: SPI Protocol: Storage and Displays" icon="document">
-    [SPI Protocol: Storage and Displays](./spi-storage-displays). Configure SPI with proper clock polarity, phase, and chip select management. Interface a color TFT display and an SD card on the same SPI bus using FatFS for file operations.
+    [SPI Protocol: Storage and Displays](/education/sensor-actuator-interfacing-stm32/spi-storage-displays/). Configure SPI with proper clock polarity, phase, and chip select management. Interface a color TFT display and an SD card on the same SPI bus using FatFS for file operations.
     **Build:** Portable data logger with color TFT display. **Parts:** ST7735 TFT (1.8"), microSD card module, microSD card.
   </Card>
 
   <Card title="Lesson 6: UART Devices: GPS, Bluetooth, and RS-485" icon="document">
-    [UART Devices: GPS, Bluetooth, and RS-485](./uart-gps-bluetooth-rs485). Parse NMEA sentences from a GPS module, relay data over Bluetooth to a phone, and communicate over long distances with RS-485 differential signaling. Use DMA for efficient UART reception.
+    [UART Devices: GPS, Bluetooth, and RS-485](/education/sensor-actuator-interfacing-stm32/uart-gps-bluetooth-rs485/). Parse NMEA sentences from a GPS module, relay data over Bluetooth to a phone, and communicate over long distances with RS-485 differential signaling. Use DMA for efficient UART reception.
     **Build:** GPS tracker with Bluetooth phone relay. **Parts:** NEO-6M GPS module, HC-05 Bluetooth module, MAX485 transceiver.
   </Card>
 
   <Card title="Lesson 7: RFID, NFC, and Identification Systems" icon="document">
-    [RFID, NFC, and Identification Systems](./rfid-nfc-identification). Interface the RC522 RFID reader over SPI, read and write MIFARE cards, build an access control state machine with visual and audio feedback. Store authorized card UIDs in EEPROM.
+    [RFID, NFC, and Identification Systems](/education/sensor-actuator-interfacing-stm32/rfid-nfc-identification/). Interface the RC522 RFID reader over SPI, read and write MIFARE cards, build an access control state machine with visual and audio feedback. Store authorized card UIDs in EEPROM.
     **Build:** RFID door access control system. **Parts:** RC522 RFID module, MIFARE cards/tags, SSD1306 OLED, buzzer, LED.
   </Card>
 
   <Card title="Lesson 8: Stepper Motors and Encoder Feedback" icon="document">
-    [Stepper Motors and Encoder Feedback](./stepper-motors-encoders). Drive stepper motors with acceleration profiles using the A4988 driver. Read rotary encoder position with timer encoder mode. Implement closed-loop positioning with limit switches for homing.
+    [Stepper Motors and Encoder Feedback](/education/sensor-actuator-interfacing-stm32/stepper-motors-encoders/). Drive stepper motors with acceleration profiles using the A4988 driver. Read rotary encoder position with timer encoder mode. Implement closed-loop positioning with limit switches for homing.
     **Build:** Precision linear positioning stage. **Parts:** NEMA 17 stepper, A4988 driver, rotary encoder, 2x limit switches, 12V supply.
   </Card>
 
   <Card title="Lesson 9: DMA, Interrupts, and CAN Bus" icon="document">
-    [DMA, Interrupts, and CAN Bus](./dma-interrupts-can-bus). Use DMA for zero-copy ADC streaming and SPI transfers. Configure the STM32's built-in bxCAN peripheral for automotive-grade communication. Build a two-node CAN network with message filtering and error handling.
+    [DMA, Interrupts, and CAN Bus](/education/sensor-actuator-interfacing-stm32/dma-interrupts-can-bus/). Use DMA for zero-copy ADC streaming and SPI transfers. Configure the STM32's built-in bxCAN peripheral for automotive-grade communication. Build a two-node CAN network with message filtering and error handling.
     **Build:** CAN bus sensor network (two STM32 nodes). **Parts:** 2x Blue Pill, 2x MCP2551 CAN transceiver, 120 ohm resistors.
   </Card>
 
   <Card title="Lesson 10: Capstone: Multi-Sensor Data Logger" icon="rocket">
-    [Multi-Sensor Data Logger](./multi-sensor-data-logger). Combine sensors, storage, display, and wireless from previous lessons into one integrated system. Manage multiple peripherals sharing I2C and SPI buses, handle timing conflicts, implement power management, and build a complete data acquisition system.
+    [Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger/). Combine sensors, storage, display, and wireless from previous lessons into one integrated system. Manage multiple peripherals sharing I2C and SPI buses, handle timing conflicts, implement power management, and build a complete data acquisition system.
     **Build:** Environmental monitoring station with SD logging, OLED display, Bluetooth streaming, and alarm outputs. **Parts:** All reused from prior lessons.
   </Card>
 </CardGrid>

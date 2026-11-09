@@ -25,28 +25,26 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-Previous lessons accessed peripherals through polling loops or simple interrupts. That approach works for a single sensor, but it falls apart when you need continuous ADC sampling while pushing frames to a display and exchanging messages across a vehicle bus. This lesson introduces DMA for hands-free data movement, proper interrupt architecture for real-time responsiveness, and CAN bus for reliable multi-node communication. The project connects two STM32 Blue Pills over a CAN bus: one reads a potentiometer via DMA and transmits the value, the other receives it and drives an LED. #STM32 #CAN #DMA
+A program that reads one sample, then waits for one byte, then updates a display works with one sensor. Add a second fast device and samples are lost, because the processor does one thing at a time. This lesson gives three tools for that: DMA, which moves data without the processor; interrupt priorities, which decide what is served first; and the CAN bus, a two-wire network made for electrically noisy places. You connect two Blue Pills over CAN: one reads a potentiometer through DMA and sends the value, the other receives it and dims an LED. #STM32 #CAN #DMA
 
 ## What We Are Building
 
 <Card title="CAN Bus Sensor Network (Two Nodes)" icon="star">
-Node A continuously samples a potentiometer through DMA-driven ADC and transmits the 12-bit value over CAN bus every 100 ms. It also sends a heartbeat frame every second. Node B receives the sensor data using hardware message filtering, prints it over UART, drives an LED with PWM proportional to the received value, and can send a command frame back to toggle Node A's onboard LED. Both nodes handle CAN errors and recover from bus-off state automatically.
+Node A samples a potentiometer with the ADC and DMA and sends the 12-bit value over the CAN bus every 100 ms. Every second it also sends a heartbeat, a small message that only says "I am alive". Node B accepts these messages with a hardware filter, prints them over UART, and sets the brightness of an LED. A button on Node B sends a command that toggles the LED on Node A. Both nodes rejoin the bus after a fault.
 
 ```text
- CAN Bus Two-Node Topology
- ┌────────────┐                  ┌────────────┐
- │  Node A    │    CAN Bus       │  Node B    │
- │  (Sensor)  │   (twisted pair) │  (Display) │
- │            │                  │            │
- │  STM32 ───┤  ┌──────────┐   ├─── STM32   │
- │  PA11 RX  ├──┤ MCP2551  │   │  PA11 RX   │
- │  PA12 TX  ├──┤ CANH ────┼───┤  MCP2551   │
- │            │  │ CANL ────┼───┤  CANH/CANL │
- │  Pot(PA0) │  └──────────┘   │  LED(PA8)  │
- │  LED(PC13)│ [120R]     [120R]│  BTN(PB0)  │
- └────────────┘                  └────────────┘
-  Sensor data 0x100 ──>         <── Command 0x200
-  Heartbeat  0x001 ──>
+ CAN bus with two nodes
+ ┌────────────┐              ┌────────────┐
+ │ Node A     │              │ Node B     │
+ │ (sensor)   │              │ (display)  │
+ │ Pot  PA0   │              │ LED  PA8   │
+ │ LED  PC13  │              │ Button PB0 │
+ │  MCP2551   │              │  MCP2551   │
+ └─────┬┬─────┘              └─────┬┬─────┘
+ [120R]│└────────── CANH ──────────┘│[120R]
+       └─────────── CANL ───────────┘
+  0x100 sensor data  ──>     <── 0x200 command
+  0x001 heartbeat    ──>
 ```
 </Card>
 
@@ -93,7 +91,7 @@ Node A continuously samples a potentiometer through DMA-driven ADC and transmits
 | Jumper wires | 20+ | Assorted |
 
 :::caution[CAN and USB share pins]
-On the STM32F103C8T6, the CAN peripheral and USB share PA11 and PA12. When CAN is enabled, USB is unavailable. Use UART (USART2 on PA2/PA3 or USART1 on PA9/PA10) for serial output instead of the USB port.
+On the STM32F103C8T6, CAN and USB share PA11 and PA12, so USB cannot be used with CAN. Use a UART (USART2 on PA2/PA3) for serial output.
 :::
 
 ## DMA Controller Architecture
@@ -101,19 +99,21 @@ On the STM32F103C8T6, the CAN peripheral and USB share PA11 and PA12. When CAN i
 <InArticleAd />
 
 
-The STM32F103 has one DMA controller (DMA1) with 7 channels. Each channel is hardwired to specific peripheral requests. DMA moves data between memory and peripherals (or memory to memory) without CPU intervention. The CPU sets up source, destination, and transfer count, then the DMA controller handles every byte.
+In this project the ADC finishes a conversion every 21 microseconds. If the CPU fetched each result itself, it would be interrupted about 47,000 times a second and would do little else.
+
+DMA (direct memory access) removes that work. It is a part of the microcontroller that copies data between a peripheral and memory by itself, like a conveyor belt between a machine and a shelf. The CPU sets the source, the destination and the number of items once, and DMA makes every copy. The STM32F103 has one DMA controller (DMA1) with 7 channels, each wired to fixed peripherals.
 
 ```text
- DMA Data Flow (ADC to Memory)
+ DMA data flow (ADC to memory)
  ┌─────────────┐  DMA1 Ch1   ┌──────────┐
- │  ADC1       │  (hardware  │  SRAM    │
- │  Data Reg   ├─────────────>│ Buffer   │
- │  (0x4001    │  request)   │ adc_buf  │
- │   244C)     │             │ [N]      │
+ │  ADC1       │  one copy   │  SRAM    │
+ │  data       ├────────────>│  buffer  │
+ │  register   │  per sample │  adc_buf │
  └─────────────┘             └──────────┘
-  Source: fixed addr          Dest: incrementing
-  Size: halfword (16-bit)    Circular mode:
-  No CPU involvement          restarts at [0]
+  Source: always the          Destination: the next
+  same register               place in the buffer
+  The CPU does nothing        Circular mode:
+  for each sample             start again at [0]
 ```
 
 ### DMA Transfer Modes
@@ -138,25 +138,27 @@ The STM32F103 has one DMA controller (DMA1) with 7 channels. Each channel is har
 
 ### Circular Mode vs Normal Mode
 
-In **normal mode**, DMA transfers the configured number of items and stops. You must reconfigure the channel to start another transfer. This suits one-shot operations like sending a fixed-length UART message.
+In **normal mode**, DMA transfers the set number of items and stops. This suits a single job, such as sending one UART message.
 
-In **circular mode**, DMA wraps back to the start of the buffer when it reaches the end and continues transferring indefinitely. This is ideal for continuous ADC sampling: the DMA keeps filling a buffer in a loop while the CPU reads completed values at its own pace.
+In **circular mode**, DMA returns to the start of the buffer when it reaches the end, and continues. This suits continuous ADC sampling. But DMA never waits for the CPU: a value that the program has not read when DMA comes round again is overwritten. A circular buffer holds the newest data, not all the data.
 
 ### Double Buffering with Half-Transfer Interrupts
 
-DMA generates two interrupts during circular operation:
+When every sample matters, DMA can raise two interrupts in circular mode:
 
-- **Half-transfer complete (HT):** the first half of the buffer is filled
-- **Transfer complete (TC):** the second half is filled (and DMA wraps to start)
+- **Half-transfer complete (HT):** the first half of the buffer is full
+- **Transfer complete (TC):** the second half is full, and DMA starts again at the beginning
 
-The CPU processes the first half while DMA fills the second half, and vice versa. This gives you uninterrupted streaming with no data loss.
+The CPU processes the first half while DMA fills the second half, and then the reverse. No sample is lost as long as the CPU finishes each half before DMA returns to it.
 
 ## Interrupt Architecture on Cortex-M3
 
 <InArticleAd />
 
 
-The Nested Vectored Interrupt Controller (NVIC) on the STM32F103 uses 4 bits of priority, split between preemption priority and sub-priority based on the priority grouping setting.
+An interrupt is a hardware signal that makes the CPU leave the main program, run a short function called the interrupt service routine (ISR), and return. When several arrive together, the NVIC (Nested Vectored Interrupt Controller) decides the order, as an emergency room does: the most urgent case is served first, and it can interrupt the treatment of a less urgent one (preemption).
+
+Each interrupt on the STM32F103 has a 4-bit priority. A grouping setting splits the 4 bits into a preemption priority and a sub-priority.
 
 ### Priority Rules
 
@@ -166,18 +168,20 @@ The Nested Vectored Interrupt Controller (NVIC) on the STM32F103 uses 4 bits of 
 | Group 3 | 3 | 1 | 8 levels, 2 sub-priorities |
 | Group 2 | 2 | 2 | 4 levels, 4 sub-priorities |
 
-A lower numeric value means higher urgency. An interrupt with preemption priority 1 can preempt a handler running at priority 2. Sub-priority only breaks ties when two interrupts pend simultaneously.
+A lower number means more urgent. An interrupt with preemption priority 1 can interrupt an ISR that runs at priority 2, never the reverse. The sub-priority only decides which of two waiting interrupts runs first.
 
 ### Common ISR Pitfalls
 
 <Card title="Interrupt Safety Checklist" icon="warning">
-1. **Never call printf or HAL_Delay inside an ISR.** Both rely on SysTick and can deadlock.
-2. **Keep ISRs short.** Set a flag, copy data to a buffer, then return. Do processing in the main loop.
-3. **Mark shared variables volatile.** The compiler can optimize away reads to variables modified in an ISR if they are not declared volatile.
-4. **Disable interrupts around multi-byte shared data.** Reading a 32-bit value that an ISR modifies requires a critical section or atomic access.
+1. **Never call printf or HAL_Delay inside an ISR.** `HAL_Delay` waits for the SysTick count, which cannot advance while a more urgent ISR runs, so the wait never ends. `printf` over UART takes milliseconds.
+2. **Keep ISRs short.** Set a flag or copy data to a buffer, then return. Do the processing in the main loop.
+3. **Mark shared variables volatile.** Without it the compiler may assume that a variable changed by an ISR never changes.
+4. **Protect shared data that is larger than one machine word.** The main loop can be interrupted in the middle of a read, and then it has half old and half new data. Disable interrupts for the read.
 </Card>
 
 ### Ring Buffer for Interrupt-Safe UART RX
+
+A ring buffer hands bytes from an ISR to the main loop safely: the ISR only moves `head` and the main loop only moves `tail`. When it is full, the new byte is dropped.
 
 ```c title="ring_buffer.h"
 #ifndef RING_BUFFER_H
@@ -221,7 +225,13 @@ static inline uint8_t ring_buf_get(RingBuffer *rb, uint8_t *byte) {
 <InArticleAd />
 
 
-CAN (Controller Area Network) is a multi-master, differential serial bus designed for noisy environments. It uses two wires (CANH and CANL) with differential signaling, making it resistant to electromagnetic interference. The bus requires 120 ohm termination resistors at each physical end.
+CAN (Controller Area Network) was made for cars, where many control units share one cable next to motors and ignition sparks. Three ideas make it work:
+
+- A bit is the voltage difference between two wires, CANH and CANL. Noise reaches both wires equally, so the difference does not change.
+- There is no master. Any node may start to send when the bus is free.
+- A message has an ID that says what it contains (0x100 is "sensor value"). Nodes have no address: each node decides which IDs it wants.
+
+The cable is one line with a 120 ohm resistor between CANH and CANL at each of its two ends. Without this termination, each edge is reflected from the cable end and disturbs the next bits.
 
 ### Bus Electrical Levels
 
@@ -230,7 +240,9 @@ CAN (Controller Area Network) is a multi-master, differential serial bus designe
 | Recessive (logic 1) | 2.5 V | 2.5 V | 0 V |
 | Dominant (logic 0) | 3.5 V | 1.5 V | 2 V |
 
-Dominant always wins over recessive. This property enables non-destructive bus arbitration: multiple nodes can start transmitting simultaneously, and the one with the lowest (highest-priority) message ID wins without any data corruption.
+Recessive is the resting state: no node drives the wires. A node that sends a dominant bit pulls the wires apart, so dominant always wins over recessive.
+
+This rule decides who may send (arbitration). Two nodes that start together both send their ID bit by bit, and both listen. At the first bit where the IDs differ, one node sends recessive (1) and reads dominant (0). It has lost: it stops at once and tries again later. The frame of the other node is not damaged. A 0 bit wins, so the lowest ID has the highest priority.
 
 ### Standard CAN Frame Format
 
@@ -248,15 +260,16 @@ Dominant always wins over recessive. This property enables non-destructive bus a
 
 ### Baud Rate Calculation
 
-CAN bit timing divides each bit into time quanta (tq). For the STM32F103, CAN runs on APB1 (36 MHz max). To achieve 500 kbps:
+CAN has no clock wire, so every node must be set to the same bit rate. The controller divides each bit into equal units called time quanta (tq): a synchronization segment of 1 tq, bit segment 1 (BS1) and bit segment 2 (BS2). The node reads the bus between BS1 and BS2, at the sample point.
 
-- Bit time = 1 / 500000 = 2 us
-- Time quanta per bit = SYNC_SEG(1) + BS1 + BS2
-- With prescaler = 4: tq = 4 / 36 MHz = 111.1 ns
-- Total tq per bit = 2 us / 111.1 ns = 18 tq
-- BS1 = 13 tq, BS2 = 4 tq, SYNC = 1 tq (total = 18)
-- Sample point at (1 + 13) / 18 = 77.8% (within recommended 75% to 80%)
-- SJW = 1 tq (resynchronization jump width)
+On the STM32F103 the CAN clock is APB1, here 36 MHz. For 500 kbps:
+
+- Bit time: $1 / 500000 = 2\,\mu\text{s}$
+- With prescaler = 4: $t_q = 4 / 36\,\text{MHz} = 111.1\,\text{ns}$
+- Quanta per bit: $2\,\mu\text{s} / 111.1\,\text{ns} = 18$ tq
+- Split: SYNC = 1 tq, BS1 = 13 tq, BS2 = 4 tq (total 18)
+- Sample point at $(1 + 13) / 18 = 77.8\%$ of the bit (75% to 80% is recommended)
+- SJW = 1 tq (the resynchronization jump width: how far a node may shift a bit to stay in step with the others)
 
 ## Wiring: Two-Node CAN Network
 
@@ -300,17 +313,7 @@ CAN bit timing divides each bit into time quanta (tq). For the STM32F103, CAN ru
 | CANL | CAN bus CANL wire |
 | Rs | GND (high-speed mode) or 10K to GND (slope control) |
 
-Place a **120 ohm resistor between CANH and CANL** at each node (both ends of the bus).
-
-### Bus Topology
-
-```
-[Node A]                                           [Node B]
-STM32 PA12 --> MCP2551 TXD    CANH ---///--- CANH    MCP2551 TXD <-- STM32 PA12
-STM32 PA11 <-- MCP2551 RXD    CANL ---///--- CANL    MCP2551 RXD --> STM32 PA11
-                  |  120R  |                            |  120R  |
-                  CANH--CANL                            CANH--CANL
-```
+The MCP2551 is a transceiver: it changes the logic signals of the STM32 (TXD, RXD) into the two bus voltages and back. Place a **120 ohm resistor between CANH and CANL** at each node: with two nodes, both are ends of the bus.
 
 ## CubeMX Configuration
 
@@ -324,15 +327,15 @@ STM32 PA11 <-- MCP2551 RXD    CANL ---///--- CANL    MCP2551 RXD --> STM32 PA11
 
 2. **Enable CAN:** Under Connectivity, enable CAN. Set Prescaler = 4, Time Quanta in Bit Segment 1 = 13, Time Quanta in Bit Segment 2 = 4, ReSynchronization Jump Width = 1. This gives 500 kbps at 36 MHz APB1.
 
-3. **Enable ADC1:** Under Analog, enable ADC1 Channel 0 (PA0). Set Continuous Conversion Mode = Enabled, DMA Continuous Requests = Enabled.
+3. **Enable ADC1:** Under Analog, enable ADC1 Channel 0 (PA0). Set Continuous Conversion Mode = Enabled and the sampling time to 239.5 cycles. In the Clock Configuration tab, set the ADC prescaler to /6 (12 MHz ADC clock). One conversion then takes 21 us. With a shorter sampling time the transfer-complete interrupt would fire so often that the main loop would almost stop.
 
 4. **Enable DMA for ADC1:** In the DMA Settings tab of ADC1, add DMA1 Channel 1. Set Mode = Circular, Data Width = Half Word (16-bit).
 
-5. **Configure TIM3:** Under Timers, enable TIM3 with a 100 ms period. Prescaler = 7199 (timer clock 72 MHz / 7200 = 10 kHz), Counter Period = 999 (10000 / 1000 = 10 Hz, i.e. 100 ms). Note: TIM3 is on APB1, and since APB1 prescaler is /2, the timer clock is multiplied by 2, giving 72 MHz (not 36 MHz). Enable the update interrupt.
+5. **Configure TIM3:** Under Timers, enable TIM3 with a 100 ms period. Prescaler = 7199 (72 MHz / 7200 = 10 kHz), Counter Period = 999 (10000 / 1000 = 10 Hz, which is 100 ms). TIM3 is on APB1, but a timer on a divided bus gets twice the bus clock, so its clock is 72 MHz, not 36 MHz. Enable the update interrupt.
 
 6. **Configure PC13:** Set as GPIO Output (onboard LED).
 
-7. **Set NVIC priorities:** CAN RX0 interrupt = priority 1, DMA1 Channel 1 = priority 2, TIM3 = priority 3.
+7. **Set NVIC priorities:** CAN RX0 interrupt = priority 1, DMA1 Channel 1 = priority 2, TIM3 = priority 3. Also enable the CAN SCE interrupt (priority 1); the bus-off detection in the main loop depends on it.
 
 8. **Generate code** and open main.c.
 </Steps>
@@ -350,7 +353,7 @@ STM32 PA11 <-- MCP2551 RXD    CANL ---///--- CANL    MCP2551 RXD --> STM32 PA11
 
 5. **Configure PB0:** Set as GPIO Input with internal pull-up.
 
-6. **Set NVIC priorities:** CAN RX0 interrupt = priority 1, USART2 = priority 3.
+6. **Set NVIC priorities:** CAN RX0 interrupt = priority 1, CAN SCE interrupt = priority 1, USART2 = priority 3.
 
 7. **Generate code.**
 </Steps>
@@ -361,7 +364,7 @@ STM32 PA11 <-- MCP2551 RXD    CANL ---///--- CANL    MCP2551 RXD --> STM32 PA11
 
 
 :::note[Project structure]
-The code below is organized by function for clarity. In a CubeMX project, place all the code in the USER CODE sections of `main.c`, or create separate `.c` files with `#include "main.h"` at the top and add `extern` declarations for shared variables like `hcan`, `hadc1`, and `htim3`.
+The code below is shown by function. In a CubeMX project, put it in the USER CODE sections of `main.c`, or in separate `.c` files that start with `#include "main.h"` and declare the shared handles (`hcan`, `hadc1`, `htim3`) as `extern`.
 :::
 
 ### CAN Initialization and Filter Setup
@@ -538,6 +541,7 @@ int main(void)
     HAL_CAN_Start(&hcan);
     HAL_CAN_ActivateNotification(&hcan,
         CAN_IT_RX_FIFO0_MSG_PENDING |
+        CAN_IT_ERROR |          /* Master enable for the error interrupts */
         CAN_IT_ERROR_WARNING |
         CAN_IT_ERROR_PASSIVE |
         CAN_IT_BUSOFF |
@@ -564,6 +568,7 @@ int main(void)
             HAL_CAN_Start(&hcan);
             HAL_CAN_ActivateNotification(&hcan,
                 CAN_IT_RX_FIFO0_MSG_PENDING |
+                CAN_IT_ERROR |
                 CAN_IT_ERROR_WARNING |
                 CAN_IT_ERROR_PASSIVE |
                 CAN_IT_BUSOFF |
@@ -582,7 +587,9 @@ int main(void)
 
 ### CAN Filter Configuration (Mask Mode)
 
-Node B uses mask mode filtering to accept only messages with IDs in the range 0x100 to 0x1FF (sensor data) and the heartbeat ID 0x001. Two filter banks handle this.
+Every frame reaches every node, so the CAN hardware filters frames before it interrupts the CPU. A filter in mask mode has an ID and a mask. Where a mask bit is 1, that bit of the incoming ID must equal the filter ID. Where it is 0, the bit is ignored.
+
+Node B uses the ID 0x100 with the mask 0x700, which tests only the top three of the 11 ID bits, so every ID from 0x100 to 0x1FF passes. A second filter in list mode accepts one ID only, the heartbeat 0x001.
 
 ```c title="can_filter.c (Node B)"
 void CAN_FilterConfig_NodeB(void)
@@ -700,6 +707,7 @@ int main(void)
     HAL_CAN_Start(&hcan);
     HAL_CAN_ActivateNotification(&hcan,
         CAN_IT_RX_FIFO0_MSG_PENDING |
+        CAN_IT_ERROR |          /* Master enable for the error interrupts */
         CAN_IT_ERROR_WARNING |
         CAN_IT_BUSOFF);
 
@@ -747,6 +755,7 @@ int main(void)
             HAL_CAN_Start(&hcan);
             HAL_CAN_ActivateNotification(&hcan,
                 CAN_IT_RX_FIFO0_MSG_PENDING |
+                CAN_IT_ERROR |
                 CAN_IT_ERROR_WARNING |
                 CAN_IT_BUSOFF);
         }
@@ -761,7 +770,7 @@ int main(void)
 <InArticleAd />
 
 
-The bxCAN peripheral tracks three error counters and transitions through error states automatically:
+One faulty node must not block the bus for the others, so each node counts its own errors and leaves the bus when there are too many. The bxCAN peripheral (the CAN controller of the STM32F103) keeps two error counters and moves through three states by itself:
 
 | State | TEC / REC | Behavior |
 |-------|-----------|----------|
@@ -769,7 +778,7 @@ The bxCAN peripheral tracks three error counters and transitions through error s
 | Error Passive | Either at 128 or above | Sends passive error flags, waits longer between retransmits |
 | Bus Off | TEC at 256 or above | Node disconnects from bus, requires 128 x 11 recessive bits to rejoin |
 
-TEC is the Transmit Error Counter and REC is the Receive Error Counter. You can read both from the CAN ESR register:
+TEC is the Transmit Error Counter and REC is the Receive Error Counter. An error adds to a counter and a good frame subtracts from it. You can read both from the CAN ESR register:
 
 ```c title="error_check.c"
 void CAN_PrintErrorCounters(void)
@@ -828,15 +837,15 @@ void CAN_PrintErrorCounters(void)
 <Steps>
 1. **Flash Node A** with its firmware using ST-Link.
 
-2. **Flash Node B** with its firmware using the same ST-Link (move the SWD cable between boards).
+2. **Flash Node B** with the same ST-Link (move the SWD cable).
 
-3. **Connect a serial terminal** (115200 baud) to Node B's USART2 (PA2). You should see ADC values and heartbeat messages printed every 100 ms and 1 second respectively.
+3. **Connect a serial terminal** (115200 baud) to USART2 of Node B (PA2). An ADC value appears every 100 ms and a heartbeat every second.
 
-4. **Turn the potentiometer** on Node A. The ADC value printed on Node B should change smoothly from 0 to 4095, and the LED on Node B should vary in brightness.
+4. **Turn the potentiometer** on Node A. The value printed by Node B changes from 0 to 4095 and the LED on Node B changes brightness.
 
-5. **Press the button** on Node B. Node A's onboard LED (PC13) should toggle.
+5. **Press the button** on Node B. The onboard LED of Node A (PC13) toggles.
 
-6. **Disconnect one termination resistor** to observe CAN errors. The error counters will rise, and you may see bus-off recovery messages.
+6. **Remove one termination resistor** to see CAN errors. The error counters rise, and bus-off recovery messages may appear.
 </Steps>
 
 ## Production Notes
@@ -845,15 +854,15 @@ void CAN_PrintErrorCounters(void)
 
 
 <Card title="Moving to Production" icon="setting">
-**CAN bus wiring:** Use twisted pair cable for CANH and CANL. Keep stub lengths under 30 cm at each node tap. For runs longer than a few meters, use shielded cable with the shield grounded at one end.
+**CAN bus wiring:** Use twisted pair for CANH and CANL. Keep the branch from the main cable to each node under 30 cm. For more than a few meters, use shielded cable with the shield grounded at one end.
 
-**Termination:** Always 120 ohm at each physical end of the bus. In a two-node setup, both nodes are endpoints. In a multi-node linear bus, only the two endpoints get terminators.
+**Termination:** 120 ohm at each physical end of the bus, and nowhere else, however many nodes there are.
 
-**EMC considerations:** Add common-mode chokes on CANH/CANL at each node for production designs. Place decoupling capacitors (100 nF) close to the MCP2551 VCC pin. Consider ESD protection diodes (e.g., PESD1CAN) on CANH/CANL for automotive environments.
+**EMC:** Place a 100 nF capacitor close to the MCP2551 VCC pin. In vehicles, add a common-mode choke and ESD protection diodes (for example PESD1CAN) on CANH/CANL.
 
-**CAN FD upgrade path:** The STM32F103 bxCAN peripheral supports classic CAN only (up to 1 Mbps, 8 bytes payload). For CAN FD (up to 8 Mbps, 64 bytes payload), consider the STM32G4 or STM32H7 families which include the FDCAN peripheral. The HAL API is similar, so the application logic ports with minimal changes.
+**CAN FD:** The bxCAN peripheral supports classic CAN only (1 Mbps, 8 data bytes). CAN FD needs a family with the FDCAN peripheral, such as STM32G4.
 
-**DMA priority:** In production firmware, assign DMA priorities carefully. ADC DMA should be high priority to avoid overrun. SPI DMA for displays can be medium priority since dropping a display frame is less critical than losing sensor data.
+**DMA priority:** Give the ADC DMA channel a higher priority than DMA for a display: a lost display frame matters less than a lost measurement.
 </Card>
 
 ## What You Learned
@@ -861,32 +870,16 @@ void CAN_PrintErrorCounters(void)
 <InArticleAd />
 
 
-<Card title="Lesson 9 Summary" icon="star">
-**DMA skills:**
-- DMA controller channel assignments on the STM32F1
-- Circular mode for continuous ADC sampling without CPU intervention
-- Half-transfer and transfer-complete interrupts for double buffering
-
-**Interrupt architecture:**
-- NVIC priority grouping (preemption vs sub-priority)
-- ISR safety rules: no printf, keep handlers short, use volatile for shared data
-- Ring buffer pattern for interrupt-safe data transfer
-
-**CAN bus skills:**
-- Differential signaling, bus arbitration, frame format, bit timing calculation
-- bxCAN peripheral configuration: prescaler, BS1, BS2 for 500 kbps
-- Transmit mailboxes and receive FIFOs
-- Mask mode and list mode filter configuration
-- Error state machine: active, passive, bus-off, and recovery
-
-**System integration:**
-- DMA ADC feeding data into CAN transmit on a timer interrupt
-- Two-node communication with bidirectional messaging
-- MCP2551 transceiver wiring with proper termination
+<Card title="Summary" icon="star">
+- **DMA** copies data without the CPU. A circular buffer holds the newest data, and unread data is overwritten.
+- **Interrupts:** a lower priority number is more urgent. An ISR stays short and never waits.
+- **CAN:** bits are a voltage difference on two wires, the lowest ID wins arbitration, and the bus has 120 ohm at each end.
+- **bxCAN setup:** prescaler, BS1 and BS2 give the bit rate. Filters choose the IDs that reach the CPU.
+- **Errors:** a node counts its own errors and leaves the bus at bus-off. The firmware restarts it.
 </Card>
 
 :::tip[Next Lesson]
-In [Lesson 10: Capstone: Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger), you will combine sensors, storage, display, and wireless communication from all previous lessons into one integrated environmental monitoring station with SD card logging, OLED display, Bluetooth streaming, and alarm outputs.
+In the [capstone, the Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger), you combine the sensors, storage, display and wireless link of this course into one environmental monitoring station.
 :::
 
 <SensorActuatorInterfacingStm32Comments />

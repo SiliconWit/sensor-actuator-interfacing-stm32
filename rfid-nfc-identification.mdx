@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-A keypad requires users to remember codes, and codes get shared. A fingerprint scanner is expensive and slow. RFID cards are cheap, fast (under 100 ms to authenticate), and each card carries a unique ID that cannot be guessed. That combination of speed, cost, and security is why RFID controls access in offices, transit systems, warehouses, and hotels worldwide. In this lesson you will interface an RC522 13.56 MHz reader over SPI, read and write MIFARE Classic 1K cards, and build a complete door access control system with UID authentication, green/red LED feedback, buzzer tones, OLED status display, and a master card that adds or removes authorized cards without reflashing. #STM32 #RFID #AccessControl
+A lost key means a new lock, and a door code that is shared once is no longer secret. An RFID card avoids both problems: it is cheap, it answers in less than 100 ms, and a lost card is simply removed from a list. But a card system is only as secure as its check of the card, and the simplest check, the one most hobby projects use, can be copied in seconds. In this lesson you connect an RC522 13.56 MHz reader over SPI, read and write MIFARE Classic 1K cards, and build a door access system with LEDs, a buzzer, an OLED display, and a master card that adds or removes cards without new firmware. You also learn where the security of such a system ends. #STM32 #RFID #AccessControl
 
 ## What We Are Building
 
 <Card title="RFID Door Access Control System" icon="star">
-An access control system that continuously scans for RFID cards, reads the UID, checks it against a stored list of authorized cards, and responds with green LED plus short beep (granted) or red LED plus long beep (denied). An SSD1306 OLED displays the scanned UID and access status. The first card registered becomes the master card, which can add or remove other cards from the authorized list.
+An access control system that scans for RFID cards, reads the UID (the identity number of the card), and compares it with a list of authorized cards. It answers with a green LED and a short beep (granted) or a red LED and a long beep (denied). An SSD1306 OLED shows the UID and the result. The first card scanned becomes the master card, which adds or removes other cards.
 </Card>
 
 **Project specifications:**
@@ -40,7 +40,7 @@ An access control system that continuously scans for RFID cards, reads the UID, 
 | Board | Blue Pill (STM32F103C8T6) |
 | RFID module | RC522 (MFRC522), SPI interface |
 | RFID cards | MIFARE Classic 1K, 13.56 MHz |
-| Display | SSD1306 OLED 128x64 (I2C, reused from Lesson 4) |
+| Display | SSD1306 OLED 128x64 (I2C, as in the I2C displays lesson) |
 | SPI bus | SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI) |
 | I2C bus | I2C1 (PB6 SCL, PB7 SDA) |
 | Max authorized cards | 10 |
@@ -52,23 +52,24 @@ An access control system that continuously scans for RFID cards, reads the UID, 
 <InArticleAd />
 
 
-The RC522 operates at 13.56 MHz, which falls in the High Frequency (HF) RFID band. At this frequency, communication happens through electromagnetic induction: the reader's antenna coil generates an alternating magnetic field, and when a card enters the field (typically within 3 to 5 cm), the card's coil picks up enough energy to power the chip and respond.
+RFID (radio frequency identification) reads data from a small chip by radio. The card has no battery. The reader's antenna coil makes a magnetic field that alternates at 13.56 MHz, and when a card comes within 3 to 5 cm, the coil in the card collects enough energy from the field to power its chip. The two coils work like the two windings of a transformer with air between them.
+
+The card answers without a transmitter. It changes how much energy it takes from the field, and the reader detects these small changes (load modulation). NFC, the technology in phones, uses the same frequency and the same card standard, ISO 14443A, so most phones can read these cards too.
 
 ```text
- RFID Communication (13.56 MHz)
- ┌──────────┐    EM Field    ┌──────────┐
- │  RC522   │   ~3-5 cm     │ MIFARE   │
- │  Reader  │  ┌────────┐   │  Card    │
- │          │  │ Antenna │   │          │
- │  SPI <───┤  │  Coil   │   │ Powered  │
- │  to MCU  │  │ (( (( )) │   │ by field │
- │          │  │         │   │          │
- │  Power:  │  └────────┘   │ 1 KB mem │
- │  3.3V    │               │ UID: 4B  │
- └──────────┘               └──────────┘
-  STM32 sends commands       Card responds
-  via SPI to RC522           via load modulation
+ How the reader powers and reads a card
+ ┌──────────┐   magnetic   ┌──────────┐
+ │  RC522   │    field     │  Card    │
+ │  reader  │  13.56 MHz   │  (no     │
+ │          │              │  battery)│
+ │  coil    │  energy and  │  coil    │
+ │          │  commands ─> │  + chip  │
+ │  SPI to  │  <─ answer   │  1 KB    │
+ │  STM32   │  3 to 5 cm   │  memory  │
+ └──────────┘              └──────────┘
 ```
+
+The chip in a MIFARE Classic 1K card is a small memory, divided like a cabinet with 16 drawers (sectors), each with its own two keys.
 
 **MIFARE Classic 1K memory layout:**
 
@@ -81,37 +82,32 @@ The RC522 operates at 13.56 MHz, which falls in the High Frequency (HF) RFID ban
 | Sector trailer | Block 3 of each sector | Contains Key A (6 bytes), access bits (4 bytes), Key B (6 bytes) |
 | Manufacturer block | Sector 0, Block 0 | Contains UID and manufacturer data (read-only) |
 
-The card's UID (Unique Identifier) is stored in block 0 of sector 0. For MIFARE Classic 1K, the UID is typically 4 bytes (sometimes called NUID since it can repeat across manufacturers). Newer MIFARE cards use 7-byte or 10-byte UIDs.
+The UID (Unique Identifier) of the card is in block 0 of sector 0. On a MIFARE Classic 1K it usually has 4 bytes. Newer MIFARE cards have 7-byte or 10-byte UIDs. The card gives its UID to any reader, with no key.
 
 ```text
- MIFARE Classic 1K Memory Map
+ MIFARE Classic 1K memory map
  Sector  Block  Content
- ┌────── ────── ─────────────────────┐
- │  0      0    UID + Manufacturer   │
- │         1    Data (16 bytes)      │
- │         2    Data (16 bytes)      │
+ ┌────── ────── ──────────────────────┐
+ │  0      0    UID + maker data      │
+ │         1    Data (16 bytes)       │
+ │         2    Data (16 bytes)       │
  │         3    Key A | Access | Key B│
- ├────── ────── ─────────────────────┤
- │  1      4    Data (16 bytes)      │
- │         5    Data (16 bytes)      │
- │         6    Data (16 bytes)      │
+ ├────── ────── ──────────────────────┤
+ │  1      4    Data (16 bytes)       │
+ │         5    Data (16 bytes)       │
+ │         6    Data (16 bytes)       │
  │         7    Key A | Access | Key B│
- ├────── ────── ─────────────────────┤
- │  ...   ...   (sectors 2-14)       │
- ├────── ────── ─────────────────────┤
- │  15    60    Data (16 bytes)      │
- │        61    Data (16 bytes)      │
- │        62    Data (16 bytes)      │
- │        63    Key A | Access | Key B│
- └────── ────── ─────────────────────┘
-  16 sectors x 4 blocks x 16 bytes
-  = 1024 bytes total
+ ├────── ────── ──────────────────────┤
+ │ 2-15   8-63  the same pattern      │
+ └────── ────── ──────────────────────┘
 ```
 
-**Default keys:** Factory-fresh MIFARE Classic cards ship with Key A and Key B both set to `0xFF 0xFF 0xFF 0xFF 0xFF 0xFF`. Authentication with either key is required before reading or writing any block in that sector.
+The blocks are numbered from 0 to 63 through the whole card, so block $b$ of sector $s$ has the number $4s + b$. The last block of each sector, the sector trailer, holds the keys and not your data.
+
+**Default keys:** New MIFARE Classic cards have Key A and Key B both set to `0xFF 0xFF 0xFF 0xFF 0xFF 0xFF`. The reader must prove that it knows one of the keys (authentication) before it can read or write a block of that sector.
 
 :::caution[MIFARE Classic Security]
-MIFARE Classic uses a proprietary cipher (Crypto-1) that has been publicly broken since 2008. Do not rely on MIFARE Classic for high-security applications. For production access control, consider MIFARE DESFire EV2/EV3, which uses AES-128 encryption. For this lesson, we use Classic because it is inexpensive, widely available, and sufficient for learning the protocol.
+A UID identifies a card, but it does not prove that the card is the original: blank cards whose UID can be set to any value are sold cheaply. The keys do not help much either, because the cipher of MIFARE Classic (Crypto-1) was broken publicly in 2008. This lesson uses Classic because it is cheap and good for learning the protocol. For real security use MIFARE DESFire EV2/EV3, which uses AES-128 encryption.
 :::
 
 ## RC522 Module and SPI Interface
@@ -119,13 +115,13 @@ MIFARE Classic uses a proprietary cipher (Crypto-1) that has been publicly broke
 <InArticleAd />
 
 
-The MFRC522 chip communicates over SPI at up to 10 MHz. The module typically comes on a breakout board with an onboard antenna, voltage regulator, and header pins.
+The RC522 module carries the MFRC522 chip and an antenna printed on the board. The STM32 controls the chip by reading and writing its registers over SPI, at up to 10 MHz. The chip does the radio work.
 
 **SPI communication protocol:**
 
-To write a register, send the address byte with bit 7 clear (address shifted left by 1, with bit 0 = 0), followed by the data byte. To read a register, send the address byte with bit 7 set (address shifted left by 1, OR with 0x80, with bit 0 = 0), and the chip returns the register value on the next byte.
+Every exchange starts with an address byte. The register address sits in bits 6 to 1, bit 0 is always 0, and bit 7 chooses the direction: 0 to write, 1 to read. So the code shifts the address one place to the left and, for a read, sets bit 7. For TxControlReg (0x14) the address byte is 0x28 to write and 0xA8 to read. The second byte carries the value: the STM32 sends it in a write, and the chip returns it in a read.
 
-**Key MFRC522 registers:**
+**Key MFRC522 registers** (the FIFO is a small queue inside the chip for the bytes that go to the card and come from it):
 
 | Register | Address | Purpose |
 |----------|---------|---------|
@@ -158,7 +154,7 @@ To write a register, send the address byte with bit 7 clear (address shifted lef
 | RST | PB0 | Hardware reset (active low) |
 | 3.3V | 3.3V | Power supply |
 
-### SSD1306 OLED (I2C1, reused from Lesson 4)
+### SSD1306 OLED (I2C1)
 
 | OLED Pin | Blue Pill Pin | Function |
 |----------|---------------|----------|
@@ -173,11 +169,11 @@ To write a register, send the address byte with bit 7 clear (address shifted lef
 |-----------|---------------|-------|
 | Green LED (anode) | PB12 | 330 ohm resistor to GND |
 | Red LED (anode) | PB13 | 330 ohm resistor to GND |
-| Buzzer (+) | PB1 | Passive buzzer, driven by GPIO |
+| Buzzer (+) | PB1 | Passive buzzer, toggled by GPIO (500 Hz tone) |
 | Buzzer (-) | GND | Ground |
 
 :::tip[RC522 Power]
-The RC522 module must run at 3.3V. Do not power it from 5V, even though some breakout boards include a voltage regulator. The SPI lines are not 5V tolerant. The Blue Pill's 3.3V rail can supply the roughly 20 mA the module draws during card communication.
+The RC522 module must run at 3.3V. Do not power it from 5V: its SPI pins do not tolerate 5V. The 3.3V rail of the Blue Pill can supply the roughly 20 mA that the module draws.
 :::
 
 ## CubeMX Configuration
@@ -204,7 +200,7 @@ The RC522 module must run at 3.3V. Do not power it from 5V, even though some bre
 <InArticleAd />
 
 
-The driver handles low-level SPI communication, register access, card detection, and MIFARE authentication.
+The driver has three layers: functions that read and write one register, one function (`RC522_ToCard`) that sends bytes to the card and collects the answer, and the card commands built on it. In the names, PCD is the standard's word for the reader and PICC is its word for the card.
 
 ```c title="rc522.h"
 #ifndef RC522_H
@@ -649,24 +645,26 @@ void RC522_Halt(void)
 <InArticleAd />
 
 
-The card detection sequence follows the ISO 14443A protocol:
+A reader cannot know how many cards are in its field, so the ISO 14443A standard fixes a sequence that ends with exactly one card selected:
 
 <Steps>
-1. **REQA (Request command A).** The reader broadcasts a 7-bit short frame (0x26). Any card in the field responds with a 2-byte ATQA (Answer To Request A), indicating the card type.
+1. **REQA (Request command A).** The reader asks "is any card there?" with a short frame of 7 bits (0x26). Every card in the field answers with 2 bytes, the ATQA (Answer To Request A), which gives the card type.
 
-2. **Anti-collision loop.** Multiple cards may respond simultaneously. The anti-collision protocol resolves collisions by progressively narrowing down to a single card's UID. For a single card scenario (most common in access control), one round of anti-collision retrieves the full 4-byte UID plus a BCC (Block Check Character) byte.
+2. **Anti-collision.** Two cards may answer at the same time. The anti-collision procedure narrows the answers down to the UID of one card. With one card in the field, the usual case at a door, one round returns the 4-byte UID and a check byte, the BCC (the XOR of the four UID bytes).
 
-3. **SELECT.** The reader sends the UID back to the card with a SELECT command. The card responds with its SAK (Select Acknowledge) byte, confirming selection and indicating whether the UID is complete (for 4-byte UIDs) or whether further anti-collision cascades are needed (for 7-byte or 10-byte UIDs).
+3. **SELECT.** The reader sends the UID back with a SELECT command, and only that card stays active. It answers with the SAK (Select Acknowledge) byte, which also says whether the UID is complete or has more bytes (7-byte and 10-byte UIDs).
 
-4. **Authentication.** Once selected, the reader must authenticate with Key A or Key B for the target sector before any read or write operations. The MFRC522 handles the Crypto-1 mutual authentication internally.
+4. **Authentication.** Before it reads or writes a block, the reader proves that it knows Key A or Key B of that sector. The MFRC522 does the Crypto-1 exchange itself.
 </Steps>
+
+The door project needs only steps 1 and 2, because it uses the UID alone.
 
 ## Access Control State Machine
 
 <InArticleAd />
 
 
-The system uses five states to manage card scanning and authorization:
+A state machine keeps the program in one named state at a time, and each event moves it to the next state. The door has these states:
 
 | State | Description | Transitions |
 |-------|-------------|-------------|
@@ -691,7 +689,9 @@ stateDiagram-v2
     ENROLL_MODE --> CARD_DETECTED : New card scanned\n(add or remove)
 ```
 
-**Master card behavior:** The first card ever scanned when the authorized list is empty becomes the master card. When the master card is presented later, the system enters "enroll mode" for 10 seconds. During enroll mode, scanning a new card adds it to the authorized list (if not already present) or removes it (if already present). This toggling lets you manage cards without firmware changes.
+**Master card behavior:** The first card scanned after power-on becomes the master card. When the master card is presented later, the system enters "enroll mode" for 10 seconds. In enroll mode, a card that is not on the list is added, and a card that is on the list is removed.
+
+The list is kept in RAM, so it is lost when the power is removed, and the next card scanned becomes the master. A real door must store the list in flash memory.
 
 ## Complete Project Code
 
@@ -860,8 +860,24 @@ static void Buzzer(uint8_t on) {
     HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, on ? GPIO_PIN_SET : GPIO_PIN_RESET);
 }
 
-static void Beep_Short(void) { Buzzer(1); HAL_Delay(100); Buzzer(0); }
-static void Beep_Long(void)  { Buzzer(1); HAL_Delay(500); Buzzer(0); }
+/* A passive buzzer needs a square wave: toggle the pin on every
+   1 ms tick, which gives a 500 Hz tone for the requested time. */
+static void Beep(uint32_t duration_ms)
+{
+    uint32_t start = HAL_GetTick();
+    uint32_t last = start;
+    while (HAL_GetTick() - start < duration_ms) {
+        uint32_t now = HAL_GetTick();
+        if (now != last) {
+            last = now;
+            HAL_GPIO_TogglePin(GPIOB, GPIO_PIN_1);
+        }
+    }
+    Buzzer(0);
+}
+
+static void Beep_Short(void) { Beep(100); }
+static void Beep_Long(void)  { Beep(500); }
 static void Beep_Double(void){ Beep_Short(); HAL_Delay(50); Beep_Short(); }
 
 /* --- Access control data --- */
@@ -932,9 +948,7 @@ static void UID_ToHexStr(uint8_t *uid, char *str)
 static void Display_Idle(void)
 {
     SSD1306_Clear();
-    /* Row 0: title area (we skip fancy text, just show UID area) */
-    /* Row 3: "SCAN CARD" in hex-drawable chars is limited,
-       so we draw nothing or a simple indicator */
+    SSD1306_DrawString(10, 28, "SCAN CARD");  /* Font has uppercase only */
     SSD1306_Update();
 }
 
@@ -1041,7 +1055,7 @@ static void MX_I2C1_Init(void)
     HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 
     hi2c1.Instance = I2C1;
-    hi2c1.Init.ClockSpeed = 400000;
+    hi2c1.Init.ClockSpeed = 100000;   /* Standard mode, as set in CubeMX */
     hi2c1.Init.DutyCycle = I2C_DUTYCYCLE_2;
     hi2c1.Init.OwnAddress1 = 0;
     hi2c1.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
@@ -1161,7 +1175,7 @@ int main(void)
             break;
 
         case STATE_ACCESS_GRANTED:
-            Display_UID(card_uid, "ACC");
+            Display_UID(card_uid, "ACCESS GRANTED");
             LED_Green(1);
             Beep_Short();
             HAL_Delay(2000);
@@ -1172,7 +1186,7 @@ int main(void)
             break;
 
         case STATE_ACCESS_DENIED:
-            Display_UID(card_uid, "DEN");
+            Display_UID(card_uid, "ACCESS DENIED");
             LED_Red(1);
             Beep_Long();
             HAL_Delay(2000);
@@ -1234,20 +1248,21 @@ After generating code from CubeMX, your project folder should look like this:
 <InArticleAd />
 
 
-Beyond UID-based access, you can store data on the card itself. Each sector (except sector 0) has three data blocks (blocks 0, 1, 2) and one sector trailer (block 3). The sector trailer holds Key A, access bits, and Key B.
+You can also store data on the card itself, for example a name or a credit count. Each sector has three data blocks (blocks 0, 1, 2) and one sector trailer (block 3). In sector 0, block 0 is taken by the UID.
 
 **To read a block after authentication:**
 
-The following snippet is not a standalone file. Add this code inside one of the `/* USER CODE BEGIN */` sections in your `main.c` (for example, inside the main loop or a helper function). It assumes you already have `card_uid` populated from a successful `RC522_Anticoll()` call:
+This fragment is not a complete file. Add it inside a `/* USER CODE BEGIN */` section of your `main.c`. It needs `card_uid` from a successful `RC522_Anticoll()` call. The card must also be selected with `RC522_SelectTag()` before it accepts an authentication:
 
 ```c title="read_example.c"
 uint8_t key[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  /* Default key */
-uint8_t card_uid[4];   /* Filled by RC522_Anticoll() during card detection */
+uint8_t card_uid[5];   /* Filled by RC522_Anticoll(): 4 UID bytes + BCC */
 uint8_t block_data[18];  /* 16 bytes data + 2 bytes CRC */
 uint8_t block_addr = 4;  /* First block of sector 1 */
 
-/* Authenticate sector 1 with Key A */
-if (RC522_Auth(PICC_AUTHENT1A, block_addr, key, card_uid) == MI_OK) {
+/* Select the card, then authenticate sector 1 with Key A */
+if (RC522_SelectTag(card_uid) != 0 &&
+    RC522_Auth(PICC_AUTHENT1A, block_addr, key, card_uid) == MI_OK) {
     /* Read block 4 (sector 1, block 0) */
     if (RC522_ReadBlock(block_addr, block_data) == MI_OK) {
         /* block_data[0..15] contains the 16 bytes */
@@ -1257,15 +1272,15 @@ if (RC522_Auth(PICC_AUTHENT1A, block_addr, key, card_uid) == MI_OK) {
 
 **To write data to a block:**
 
-Like the read example above, this is a fragment for your `main.c` USER CODE section. It reuses the same `key` and `card_uid` variables declared in the read example:
+This is also a fragment for the USER CODE section, with the same `key` and `card_uid` as the read example:
 
 ```c title="write_example.c"
 uint8_t key[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};  /* Default key */
-uint8_t card_uid[4];   /* Filled by RC522_Anticoll() during card detection */
+uint8_t card_uid[5];   /* Filled by RC522_Anticoll(): 4 UID bytes + BCC */
 uint8_t write_data[16] = "Access:Employee";  /* 16 bytes of data */
 uint8_t block_addr = 5;  /* Sector 1, block 1 */
 
-/* Authenticate first */
+/* Authenticate first (the card is already selected by the read example) */
 if (RC522_Auth(PICC_AUTHENT1A, block_addr, key, card_uid) == MI_OK) {
     if (RC522_WriteBlock(block_addr, write_data) == MI_OK) {
         /* Write successful */
@@ -1274,7 +1289,7 @@ if (RC522_Auth(PICC_AUTHENT1A, block_addr, key, card_uid) == MI_OK) {
 ```
 
 :::danger[Never Write to Block 3 of Any Sector]
-Block 3 of each sector is the sector trailer containing keys and access bits. Writing incorrect values to the sector trailer can permanently lock the sector. If you write wrong access bits, you may lose the ability to authenticate with that sector entirely, and there is no recovery.
+Block 3 of each sector is the sector trailer, with the keys and the access bits. In the numbering of the whole card these are blocks 3, 7, 11 and so on up to 63. Wrong values in a trailer can lock the sector for ever: with wrong access bits no key opens it again.
 :::
 
 ## Access Bits and Sector Trailer Structure
@@ -1290,7 +1305,7 @@ The sector trailer (block 3 of each sector) has this 16-byte layout:
 | 6 to 9 | Access bits (4 bytes: 3 access bytes + 1 user byte) |
 | 10 to 15 | Key B (6 bytes, readable if not used for authentication) |
 
-Access bits control read/write permissions for each block in the sector. The default access bits (0xFF 0x07 0x80 0x69) allow read and write with Key A or Key B on all data blocks.
+The access bits say which key may read and which may write each block of the sector. The default access bits (0xFF 0x07 0x80 0x69) allow read and write with Key A or Key B on all data blocks.
 
 ## Testing the System
 
@@ -1308,7 +1323,7 @@ Access bits control read/write permissions for each block in the sector. The def
 
 5. **Exit enroll mode** by waiting for the timeout or presenting the master card again.
 
-6. **Test access.** Present an authorized card (green LED, short beep, "ACC" on OLED). Present an unknown card (red LED, long beep, "DEN" on OLED).
+6. **Test access.** Present an authorized card (green LED, short beep, "ACCESS GRANTED" on OLED). Present an unknown card (red LED, long beep, "ACCESS DENIED" on OLED).
 
 7. **Remove a card.** Enter enroll mode and scan an already-authorized card. It will be removed from the list (red LED, long beep, "D" indicator).
 </Steps>
@@ -1318,15 +1333,13 @@ Access bits control read/write permissions for each block in the sector. The def
 <InArticleAd />
 
 
-**Antenna positioning.** The RC522 module's PCB antenna provides roughly 3 to 5 cm of read range in open air. Mounting behind plastic or wood is fine. Metal surfaces reflect the 13.56 MHz signal and drastically reduce range. Keep the antenna at least 3 cm away from any metal panel.
+**Antenna and metal.** The antenna on the RC522 board reads at 3 to 5 cm in open air. Plastic or wood in front of it is fine. Metal weakens the 13.56 MHz field strongly, so keep the antenna at least 3 cm from any metal panel. Behind a metal door you need a separate antenna on a cable. Some commercial readers put a ferrite layer between the antenna and the metal.
 
-**Metal interference.** If you mount the reader behind a metal door, you need an antenna extension cable or a remote-mount antenna. Some commercial readers use a ferrite backing layer to isolate the antenna from metal surfaces.
+**Security limitations.** This project checks only the UID, and a UID can be read by any reader or phone and written to a blank card. The keys of MIFARE Classic do not close this gap: the Crypto-1 cipher was broken in 2008, and the 2009 paper "Wirelessly Pickpocketing a MIFARE Classic Card" by Garcia et al. showed that the keys can be recovered from the card alone. Classic is acceptable for learning and for low-risk uses such as a workshop door or a tool store. For money, personal data or real physical security, use MIFARE DESFire EV2/EV3 (AES-128) or MIFARE Plus in security level 3.
 
-**Security limitations.** MIFARE Classic's Crypto-1 cipher was broken publicly in 2008 (see the "Wirelessly Pickpocketing a MIFARE Classic Card" paper by Garcia et al.). The key recovery attack needs only a few card interactions. For learning and low-security applications (like a workshop door or a tool checkout system), Classic is perfectly adequate. For anything involving money, personal data, or physical security, use MIFARE DESFire EV2/EV3 (AES-128) or MIFARE Plus in security level 3.
+**Power consumption.** The RC522 draws about 20 mA while it scans. On a battery, put it in its soft power-down mode between scans and wake it, for example, every 500 ms.
 
-**Power consumption.** The RC522 draws about 20 mA during active scanning. If you run the system on battery, enable the RC522's soft power-down mode between scans and wake it periodically (for example, every 500 ms) to check for cards.
-
-**ESD protection.** The antenna is directly exposed to the outside world in a door-mount scenario. Add TVS diodes on the SPI lines and antenna connections if the reader is accessible to the public.
+**ESD protection.** A reader at a door is touched by everyone. Add TVS diodes on the SPI lines and the antenna connections if the public can reach it.
 
 <SensorActuatorInterfacingStm32Comments />
 

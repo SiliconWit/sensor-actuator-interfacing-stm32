@@ -25,12 +25,12 @@ import { Card, CardGrid, Badge, Steps, LinkButton, FileTree } from '@astrojs/sta
 
 import SensorActuatorInterfacingStm32Comments from '../../../../components/sensor-actuator-interfacing-stm32/SensorActuatorInterfacingStm32Comments.astro';
 
-UART is the simplest serial protocol, but the devices that speak it are some of the most interesting: GPS receivers that decode satellite signals into latitude and longitude, Bluetooth modules that turn a wire into a wireless link, and RS-485 transceivers that push serial data hundreds of meters over twisted pair. This lesson connects all three to the Blue Pill, each on its own USART peripheral, and builds a GPS tracker that relays coordinates to your phone and to a remote display node. #STM32 #UART #GPS
+A GPS receiver sends about 400 characters every second, whether your program is ready or not. If the program reads them one at a time in a busy loop, some are lost, and the position on the screen is wrong or missing. This lesson shows how to receive serial data without losing it and how to send it on: to a phone by Bluetooth, and along a cable of hundreds of meters by RS-485. You connect a GPS receiver, a Bluetooth module and an RS-485 transceiver to the Blue Pill, each on its own serial port, and build a GPS tracker. #STM32 #UART #GPS
 
 ## What We Are Building
 
 <Card title="GPS Tracker with Bluetooth Phone Relay" icon="star">
-A position tracker that reads GPS coordinates from a NEO-6M module, formats them into readable strings, and sends them to a phone over Bluetooth for live map display. Simultaneously, the same position data is forwarded over RS-485 to a remote node that could be hundreds of meters away. An LED blinks on each GPS fix and stays steady when there is no satellite lock.
+A position tracker that reads GPS coordinates from a NEO-6M module, formats them as readable text, and sends them to a phone over Bluetooth. The same position is sent over RS-485 to a remote node that can be hundreds of meters away. An LED blinks while the receiver has a fix (a valid position) and stays on when it has none.
 </Card>
 
 **Project specifications:**
@@ -49,21 +49,23 @@ A position tracker that reads GPS coordinates from a NEO-6M module, formats them
 
 | Component | Quantity | Notes |
 |-----------|----------|-------|
-| Blue Pill (STM32F103C8T6) | 1 | From previous lessons |
-| ST-Link V2 clone | 1 | From previous lessons |
+| Blue Pill (STM32F103C8T6) | 1 | Already in your kit |
+| ST-Link V2 clone | 1 | Already in your kit |
 | NEO-6M GPS module | 1 | Comes with ceramic patch antenna |
 | HC-05 Bluetooth module | 1 | SPP (Serial Port Profile) module |
 | MAX485 module | 2 | One for each end of the RS-485 link |
 | 120 ohm resistor | 2 | RS-485 line termination |
 | LED + 330 ohm resistor | 1 | GPS fix indicator |
-| Breadboard + jumper wires | 1 set | From previous lessons |
+| Breadboard + jumper wires | 1 set | Already in your kit |
 
 ## UART Protocol Review
 
 <InArticleAd />
 
 
-UART (Universal Asynchronous Receiver/Transmitter) sends data as a series of frames. Each frame contains a start bit (always low), 8 data bits (LSB first), an optional parity bit, and one or two stop bits (always high). The baud rate defines the bit duration: at 9600 baud, each bit lasts approximately 104 microseconds.
+UART (Universal Asynchronous Receiver/Transmitter) sends one byte at a time on one wire, with no clock wire. The two sides must agree on the speed in advance. That speed is the baud rate, the number of bits per second: at 9600 baud each bit lasts about 104 microseconds.
+
+Each byte travels in a frame. The line rests high. A start bit (low) tells the receiver that a byte begins. Then come 8 data bits, the least significant bit (LSB) first, an optional parity bit for a simple error check, and one or two stop bits (high). With no parity and one stop bit, written 8N1, one byte costs 10 bits on the wire, so 9600 baud carries 960 bytes a second.
 
 ```text
  UART Frame Format (8N1)
@@ -74,19 +76,7 @@ UART (Universal Asynchronous Receiver/Transmitter) sends data as a series of fra
          bit                                    bit
 ```
 
-| Parameter | Common Values |
-|-----------|--------------|
-| Baud rate | 9600, 19200, 38400, 57600, 115200 |
-| Data bits | 8 (standard) |
-| Parity | None, Even, or Odd |
-| Stop bits | 1 or 2 |
-| Flow control | None, Hardware (RTS/CTS), Software (XON/XOFF) |
-
-**Hardware flow control** uses two additional lines: RTS (Request To Send) and CTS (Clear To Send). The receiver de-asserts CTS when its buffer is full, and the transmitter pauses. This prevents data loss at high speeds or when the receiver is busy.
-
-**Software flow control** sends special characters (XON = 0x11, XOFF = 0x13) inline with data to signal the sender to pause or resume. This works without extra wires but cannot be used with binary data that might contain those byte values.
-
-For this project, all three UART links run at 9600 baud with no parity, 8 data bits, 1 stop bit, and no flow control. The NEO-6M and HC-05 both default to these settings.
+Some UART links add flow control: extra wires (RTS and CTS) or special characters (XON and XOFF) with which a receiver tells the sender to pause. In this project all three links run at 9600 baud, 8N1, with no flow control, the default of the NEO-6M and the HC-05. So the GPS never waits and the receiver must always be fast enough. That is the reason for the DMA reception later in this lesson.
 
 ## Wiring
 
@@ -94,24 +84,19 @@ For this project, all three UART links run at 9600 baud with no parity, 8 data b
 
 
 ```text
- GPS Tracker Data Flow
- ┌──────────┐  USART1  ┌──────────────┐
- │  NEO-6M  ├─────────>│  Blue Pill   │
- │  GPS     │  NMEA    │  (STM32F103) │
- │  Module  │  9600    │              │
- └──────────┘  baud    │  Parse NMEA  │
-                        │  Extract     │
- ┌──────────┐  USART2  │  lat/lon     │
- │  HC-05   │<─────────┤              │
- │Bluetooth │  coords  │              │
- │  to phone│  9600    │              │
- └──────────┘  baud    │              │
-                        │              │
- ┌──────────┐  USART3  │              │
- │  MAX485  │<─────────┤              │
- │  RS-485  │  coords  │              │
- │  (remote)│  9600    │              │
- └──────────┘  baud    └──────────────┘
+ GPS tracker data flow (all links 9600 baud)
+ ┌──────────┐ USART1 ┌────────────┐
+ │ NEO-6M   ├───────>│            │
+ │ GPS      │ NMEA   │ Blue Pill  │
+ └──────────┘ text   │            │
+ ┌──────────┐ USART2 │ reads the  │
+ │ HC-05    │<───────┤ position,  │
+ │ to phone │ coords │ sends it   │
+ └──────────┘        │ on every   │
+ ┌──────────┐ USART3 │ 2 seconds  │
+ │ MAX485   │<───────┤            │
+ │ to cable │ coords │            │
+ └──────────┘        └────────────┘
 ```
 
 | STM32 Pin | Function | Connected To |
@@ -141,10 +126,10 @@ For this project, all three UART links run at 9600 baud with no parity, 8 data b
 | VCC | 5V (or 3.3V for 3.3V modules) |
 | GND | Common ground |
 
-The DE (Driver Enable) and RE (Receiver Enable, active low) pins are tied together. When the GPIO is high, the module transmits. When low, it receives. This is half-duplex: you cannot transmit and receive simultaneously on the same MAX485.
+The DE (Driver Enable) and RE (Receiver Enable, active low) pins are tied together. When PB1 is high, the module transmits. When PB1 is low, it receives. This is half-duplex: one pair of wires carries data in both directions, but only one direction at a time.
 
 :::caution[HC-05 voltage levels]
-The HC-05 operates at 3.3V logic but is often mounted on a carrier board with a 5V regulator. Check your module: if the TX pin outputs 3.3V levels, connect it directly to PA3. If it outputs 5V (rare but possible), use a voltage divider (1K + 2K) on the HC-05 TX to STM32 RX line. The STM32 TX at 3.3V is sufficient to drive the HC-05 RX pin.
+The HC-05 uses 3.3V logic, but its carrier board often has a 5V regulator. Measure the TX pin of your module. If it gives 3.3V, connect it directly to PA3. If it gives 5V (rare), put a voltage divider (1K + 2K) between HC-05 TX and PA3. The 3.3V of the STM32 TX pin is enough for the HC-05 RX pin.
 :::
 
 ## CubeMX Configuration
@@ -155,15 +140,15 @@ The HC-05 operates at 3.3V logic but is often mounted on a carrier board with a 
 <Steps>
 1. **Create a new project** for STM32F103C8Tx. Set debug to Serial Wire.
 
-2. **Configure USART1** (GPS). Mode: Asynchronous. Baud Rate: 9600, Word Length: 8, Stop Bits: 1, Parity: None. Enable DMA for USART1_RX: Mode = Circular, Data Width = Byte. Under NVIC, enable USART1 global interrupt (needed for idle line detection).
+2. **Configure USART1** (GPS). Mode: Asynchronous. Baud Rate: 9600, Word Length: 8, Stop Bits: 1, Parity: None. Under NVIC, enable USART1 global interrupt (needed for idle line detection).
 
-3. **Configure USART2** (Bluetooth). Mode: Asynchronous. Same parameters as USART1 (9600, 8N1). No DMA needed; we transmit only.
+3. **Configure USART2** (Bluetooth). Mode: Asynchronous, 9600, 8N1. No DMA: it only transmits.
 
-4. **Configure USART3** (RS-485). Mode: Asynchronous. Same parameters (9600, 8N1). No DMA needed for this simple half-duplex use.
+4. **Configure USART3** (RS-485). Mode: Asynchronous, 9600, 8N1. No DMA.
 
 5. **Configure GPIO.** Set PB1 as GPIO_Output (RS-485 direction), initial state Low (receive mode). Set PC13 as GPIO_Output (LED).
 
-6. **DMA settings.** In the DMA tab for USART1_RX, select DMA1 Channel 5, Direction: Peripheral to Memory, Mode: Circular, Increment: Memory only, Data Width: Byte.
+6. **DMA settings.** In the DMA tab of USART1, add USART1_RX: DMA1 Channel 5, Direction: Peripheral to Memory, Mode: Circular, Increment: Memory only, Data Width: Byte.
 
 7. **Generate code** and open main.c.
 </Steps>
@@ -173,7 +158,14 @@ The HC-05 operates at 3.3V logic but is often mounted on a carrier board with a 
 <InArticleAd />
 
 
-Polling UART byte by byte is unreliable for GPS data. The NEO-6M sends bursts of NMEA sentences (often 400+ bytes) once per second, and if the CPU is busy when bytes arrive, they are lost. DMA with idle line detection solves this completely: DMA writes incoming bytes to a circular buffer without CPU intervention, and the idle line interrupt fires when the GPS pauses between sentences, telling you that a complete batch of data is ready.
+Reading the UART one byte at a time in the main loop is not reliable for GPS data. The NEO-6M sends a burst of 400 or more bytes once per second. A byte that arrives while the CPU is busy is overwritten by the next one.
+
+Two hardware features remove this problem:
+
+- DMA (direct memory access) is a part of the microcontroller that copies each received byte from the UART into an array in memory, with no work from the CPU. In circular mode it returns to the start of the array when it reaches the end.
+- The idle line interrupt fires when the receive line has been quiet for the time of one frame. The GPS pauses after each burst, so this interrupt tells the program that a batch is ready.
+
+Think of the circular buffer as a board with 512 lines. A clerk fills it and then starts again from the top, and never checks whether you have read the old lines. If the program does not read the buffer before DMA comes round again, the old bytes are lost. At about 400 bytes a second, 512 bytes hold a little more than one second of data, so the main loop must never block for longer than that.
 
 ### Circular DMA Buffer Setup
 
@@ -203,17 +195,15 @@ void gps_start_dma(void) {
 
 ### Idle Line Interrupt Handler
 
-The idle line interrupt fires when the UART RX line has been idle for one frame duration (about 1 ms at 9600 baud). This indicates the GPS module has finished sending its current batch of sentences.
+One frame lasts about 1 ms at 9600 baud, so the interrupt fires about 1 ms after the last byte of a burst. The handler only sets a flag. The main loop does the slow work.
 
 ```c title="stm32f1xx_it.c"
 /*
- * Idle line detection: choose ONE of the two approaches below.
- *
- * APPROACH 1 (recommended): Override USART1_IRQHandler in stm32f1xx_it.c.
+ * Idle line detection: override USART1_IRQHandler in stm32f1xx_it.c.
  * CubeMX generates a default USART1_IRQHandler that only calls
  * HAL_UART_IRQHandler(). Replace it with the version below so it also
- * checks the idle flag. This is the most reliable method because the HAL
- * does not provide a built-in idle callback.
+ * checks the idle flag. This method works with every version of the HAL
+ * (recent versions also offer HAL_UARTEx_ReceiveToIdle_DMA).
  */
 extern volatile uint8_t gps_data_ready;
 
@@ -227,15 +217,16 @@ void USART1_IRQHandler(void) {
 ```
 
 :::note[Where to place the IRQ handler]
-The `USART1_IRQHandler` above replaces the CubeMX-generated version in `stm32f1xx_it.c`. Do not define it in `main.c`, or you will get a duplicate symbol error. The `gps_data_ready` variable is declared in `main.c`, so use `extern` to access it from `stm32f1xx_it.c` as shown. Make sure `__HAL_UART_ENABLE_IT(&huart1, UART_IT_IDLE)` is called before the main loop (the `gps_start_dma()` function already does this).
+The `USART1_IRQHandler` above replaces the CubeMX-generated version in `stm32f1xx_it.c`. Do not define it in `main.c`, or you will get a duplicate symbol error. The `gps_data_ready` variable is declared in `main.c`, so use `extern` to access it from `stm32f1xx_it.c` as shown. The idle interrupt is enabled inside `gps_start_dma()`.
 :::
 
 ### Processing the DMA Buffer
 
-The circular DMA buffer wraps around automatically. We track how far we have read (head) versus how far DMA has written (tail):
+Two positions matter. `tail` is the place where DMA will write the next byte. `gps_dma_head` is the next byte that the program has not read yet. The function reads from head to tail and cuts the stream into lines at each newline character:
 
 ```c title="main.c"
 uint16_t gps_process_buffer(void) {
+    /* The DMA counter holds the places still free, so size - counter = write position */
     uint16_t tail = GPS_BUF_SIZE - __HAL_DMA_GET_COUNTER(huart1.hdmarx);
     uint16_t count = 0;
 
@@ -268,19 +259,27 @@ uint16_t gps_process_buffer(void) {
 <InArticleAd />
 
 
-The NEO-6M outputs NMEA 0183 sentences as ASCII text. Each sentence starts with a dollar sign character, a talker/sentence ID, comma-separated fields, an asterisk, and a two-character hex checksum. The two most useful sentences are:
+NMEA 0183 is the standard text format of GPS receivers. Each line is called a sentence. It starts with a dollar sign and a name such as GPRMC, then come fields separated by commas, then an asterisk and a two-character checksum in hexadecimal. The two most useful sentences are:
 
 **GPRMC (Recommended Minimum):** Time, fix status, latitude, longitude, speed, course, date.
 
 ```
-$GPRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230326,003.1,W*6A
+$GPRMC,123519.00,A,4807.038,N,01131.000,E,022.4,084.4,230326,003.1,W*4D
 ```
 
-**GPGGA (Fix Information):** Time, position, fix quality, satellite count, HDOP, altitude.
+**GPGGA (Fix Information):** Time, position, fix quality, satellite count, HDOP (a number for how well the satellites are spread across the sky; smaller is better), altitude.
 
 ```
-$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*47
+$GPGGA,123519.00,4807.038,N,01131.000,E,1,08,0.9,545.4,M,47.0,M,,*61
 ```
+
+The position fields need care. The latitude `4807.038` is not 48.07 degrees. Its format is `ddmm.mmmm`: the first two digits are degrees and the rest are minutes, and one degree has 60 minutes. So the latitude is
+
+$$
+48 + \frac{7.038}{60} = 48.1173^\circ \text{ N}
+$$
+
+Longitude has three digits of degrees (`dddmm.mmmm`), so `01131.000` is $11 + 31.000/60 = 11.5167^\circ$ E. The function `nmea_to_degrees` below does this conversion.
 
 ### GPS Data Structure and Parser
 
@@ -380,7 +379,7 @@ void parse_gga(char *sentence) {
 ```
 
 :::note[Static buffer warning]
-The `nmea_field` function uses a static buffer, so calling it multiple times in a sequence overwrites previous results. The `parse_rmc` function copies the fields it needs before making additional calls. In production code, consider passing a destination buffer as a parameter instead.
+`nmea_field` returns its result in one fixed buffer, so each call overwrites the one before. In production code, pass a destination buffer as a parameter instead.
 :::
 
 ## HC-05 Bluetooth Module
@@ -388,11 +387,11 @@ The `nmea_field` function uses a static buffer, so calling it multiple times in 
 <InArticleAd />
 
 
-The HC-05 is a Bluetooth SPP (Serial Port Profile) module. In normal operation, it acts as a transparent UART bridge: bytes sent to its RX pin appear on the paired phone, and bytes the phone sends come out of the TX pin. No special protocol is needed on the STM32 side.
+The HC-05 is a Bluetooth module that replaces a serial cable with a radio link (the Serial Port Profile, SPP). Bytes sent to its RX pin appear on the paired phone, and bytes the phone sends come out of its TX pin. The STM32 needs no special protocol: it writes to USART2 as if a cable were there.
 
 ### AT Command Configuration
 
-Before first use, configure the HC-05 by entering AT command mode. Hold the button on the module (or pull the EN/KEY pin high) while powering it on. The LED will blink slowly (2 seconds on, 2 seconds off) instead of the fast blink. Connect to USART2 and send commands at 38400 baud (AT mode uses 38400 regardless of the configured data baud rate):
+Before first use, set the name and the baud rate of the HC-05 with AT commands, short text commands that the module accepts in a special mode. To enter that mode, hold the button on the module (or pull the EN/KEY pin high) while you power it on. The LED then blinks slowly (2 seconds on, 2 seconds off). Connect to USART2 and send the commands at 38400 baud. AT mode always uses 38400, whatever the data baud rate is:
 
 | Command | Response | Effect |
 |---------|----------|--------|
@@ -402,7 +401,7 @@ Before first use, configure the HC-05 by entering AT command mode. Hold the butt
 | AT+PSWD=1234 | OK | Set pairing PIN |
 | AT+ROLE=0 | OK | Slave mode (phone connects to it) |
 
-After configuration, power cycle the module without holding the button. It enters data mode and waits for a Bluetooth connection.
+Then switch the power off and on without holding the button. The module enters data mode and waits for a phone.
 
 ### Sending GPS Data to Phone
 
@@ -413,17 +412,22 @@ void bt_send_position(void) {
                  "NO FIX | Sats: %d | %02d:%02d:%02d UTC\r\n",
                  gps.satellites, gps.hour, gps.minute, gps.second);
     } else {
-        int lat_deg = (int)gps.latitude;
-        int lat_frac = (int)((gps.latitude - lat_deg) * 10000);
-        if (lat_frac < 0) lat_frac = -lat_frac;
+        /* Print the sign separately: (int)-0.42 is 0, which would lose
+           the sign for places less than one degree from the equator */
+        float lat = gps.latitude, lon = gps.longitude;
+        const char *lat_sign = (lat < 0) ? "-" : "";
+        const char *lon_sign = (lon < 0) ? "-" : "";
+        if (lat < 0) lat = -lat;
+        if (lon < 0) lon = -lon;
 
-        int lon_deg = (int)gps.longitude;
-        int lon_frac = (int)((gps.longitude - lon_deg) * 10000);
-        if (lon_frac < 0) lon_frac = -lon_frac;
+        int lat_deg = (int)lat;
+        int lat_frac = (int)((lat - lat_deg) * 10000);
+        int lon_deg = (int)lon;
+        int lon_frac = (int)((lon - lon_deg) * 10000);
 
         snprintf(bt_tx_buf, BT_TX_SIZE,
-                 "LAT:%d.%04d LON:%d.%04d SPD:%.1fkn SAT:%d %02d:%02d:%02d\r\n",
-                 lat_deg, lat_frac, lon_deg, lon_frac,
+                 "LAT:%s%d.%04d LON:%s%d.%04d SPD:%.1fkn SAT:%d %02d:%02d:%02d\r\n",
+                 lat_sign, lat_deg, lat_frac, lon_sign, lon_deg, lon_frac,
                  gps.speed_knots, gps.satellites,
                  gps.hour, gps.minute, gps.second);
     }
@@ -435,33 +439,33 @@ void bt_send_position(void) {
 STM32CubeIDE uses newlib-nano by default, which disables float formatting in `printf`/`snprintf`. To enable `%.1f`, go to Project Properties, C/C++ Build, Settings, MCU GCC Linker, Miscellaneous, and add `-u _printf_float` to Other flags.
 :::
 
-On the phone side, use any Bluetooth serial terminal app (such as "Serial Bluetooth Terminal" on Android). Pair with "GPS_Tracker" using PIN 1234, then connect. GPS strings will appear in the terminal every 2 seconds.
+On the phone, use a Bluetooth serial terminal app (such as "Serial Bluetooth Terminal" on Android). Pair with "GPS_Tracker", PIN 1234, and connect. A position line appears every 2 seconds.
 
 ## RS-485 Long-Distance Communication
 
 <InArticleAd />
 
 
-RS-485 uses differential signaling on two wires (A and B). The voltage difference between A and B determines the bit value: A greater than B is a logic 1, B greater than A is a logic 0. Because both wires pick up the same electrical noise, the differential receiver cancels it out. This allows reliable communication over distances up to 1200 meters.
+A normal UART signal is a voltage measured against ground. On a long cable, noise from motors and a small difference between the two grounds change that voltage, and bits are read wrong. RS-485 sends each bit as the difference between two wires, A and B. With the MAX485, A higher than B is a logic 1 and B higher than A is a logic 0. Noise reaches both wires of a twisted pair almost equally, so the difference stays the same and the receiver still reads the bit. This allows reliable links of up to about 1200 meters at low baud rates.
+
+A long cable also reflects each edge back from its end, as a wave returns from the wall of a pool. A 120 ohm resistor between A and B at each of the two ends of the bus absorbs the edge. This is called termination.
 
 ```text
- RS-485 Differential Bus (Half-Duplex)
-  Node A                          Node B
- ┌──────────┐                   ┌──────────┐
- │  STM32   │  ┌────────┐      │  STM32   │
- │  USART3  ├──┤MAX485  │      │  USART   │
- │  TX/RX   │  │  DI/RO │      │  TX/RX   │
- │  PB1: DE │──┤  DE/RE │      │  DE pin  │
- └──────────┘  │   A ────┼──────┼── A      │
-               │   B ────┼──────┼── B      │
-               └────────┘ [120R] └──────┘
-                Twisted pair, up to 1200m
-                120R termination each end
+ RS-485 bus: two wires, terminated at both ends
+  Node A (tracker)               Node B (remote)
+ ┌────────┐ ┌────────┐       ┌────────┐ ┌────────┐
+ │ STM32  │ │ MAX485 │       │ MAX485 │ │ STM32  │
+ │ TX     ├─┤ DI   A ├───────┤ A   RO ├─┤ RX     │
+ │ RX     ├─┤ RO   B ├───────┤ B      │ │        │
+ │ PB1    ├─┤ DE+RE  │       │ DE+RE  ├─┤ low    │
+ └────────┘ └────────┘       └────────┘ └────────┘
+              [120R]  twisted  [120R]
+             A to B   pair    A to B
 ```
 
 ### Direction Control
 
-The MAX485 is half-duplex: it can either transmit or receive, not both. The DE (Driver Enable) pin controls direction. Our firmware must set DE high before transmitting, send the data, wait for the last byte to leave the shift register, then set DE low to return to receive mode.
+Only one node may drive the pair at a time, and the DE pin decides whether this node drives or listens. The firmware must set DE high, send the data, wait until the last bit has left the transmitter, and then set DE low. If DE falls too early, the end of the message is cut off. If it stays high, no other node can answer.
 
 ```c title="main.c"
 #define RS485_TX_EN()  HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET)
@@ -469,7 +473,7 @@ The MAX485 is half-duplex: it can either transmit or receive, not both. The DE (
 
 void rs485_send(const char *data, uint16_t len) {
     RS485_TX_EN();
-    /* Small delay for direction switching (1 bit time at 9600 = ~104 us) */
+    /* Short delay for the driver to enable (the MAX485 needs under 1 us) */
     for (volatile int i = 0; i < 100; i++);
 
     HAL_UART_Transmit(&huart3, (uint8_t*)data, len, 500);
@@ -481,25 +485,31 @@ void rs485_send(const char *data, uint16_t len) {
 }
 ```
 
-### Simple Request/Response Protocol
+### Simple Message Framing
 
-For the GPS tracker, the STM32 node sends position data periodically over RS-485. A remote node (a second Blue Pill with another MAX485) can receive and display it. The protocol is simple: each message starts with a header byte (0x02, STX), followed by the payload, and ends with a terminator (0x03, ETX).
+The tracker sends the position over RS-485 every 2 seconds, and a remote node (a second Blue Pill with another MAX485) receives it. The receiver must know where a message starts and ends, so each message begins with the byte 0x02 (STX, start of text), then carries the text, and ends with the byte 0x03 (ETX, end of text).
 
 ```c title="main.c"
 void rs485_send_position(void) {
     if (!gps.fix_valid) return;
 
-    int lat_deg = (int)gps.latitude;
-    int lat_frac = (int)((gps.latitude - lat_deg) * 10000);
-    if (lat_frac < 0) lat_frac = -lat_frac;
+    /* Print the sign separately: (int)-0.42 is 0, which would lose
+       the sign for places less than one degree from the equator */
+    float lat = gps.latitude, lon = gps.longitude;
+    const char *lat_sign = (lat < 0) ? "-" : "";
+    const char *lon_sign = (lon < 0) ? "-" : "";
+    if (lat < 0) lat = -lat;
+    if (lon < 0) lon = -lon;
 
-    int lon_deg = (int)gps.longitude;
-    int lon_frac = (int)((gps.longitude - lon_deg) * 10000);
-    if (lon_frac < 0) lon_frac = -lon_frac;
+    int lat_deg = (int)lat;
+    int lat_frac = (int)((lat - lat_deg) * 10000);
+    int lon_deg = (int)lon;
+    int lon_frac = (int)((lon - lon_deg) * 10000);
 
     snprintf(rs485_tx_buf, RS485_TX_SIZE,
-             "\x02LAT:%d.%04d,LON:%d.%04d,SAT:%d\x03",
-             lat_deg, lat_frac, lon_deg, lon_frac, gps.satellites);
+             "\x02LAT:%s%d.%04d,LON:%s%d.%04d,SAT:%d\x03",
+             lat_sign, lat_deg, lat_frac, lon_sign, lon_deg, lon_frac,
+             gps.satellites);
 
     rs485_send(rs485_tx_buf, strlen(rs485_tx_buf));
 }
@@ -507,7 +517,7 @@ void rs485_send_position(void) {
 
 ### Remote Receiver Node
 
-On the receiving end (a second Blue Pill with a MAX485 module), the code listens for messages and can display them on a serial terminal or OLED:
+The remote node receives one byte at a time by interrupt and sets a flag when the ETX byte arrives:
 
 ```c title="remote_node_main.c"
 /* Remote receiver: MAX485 RO connected to USART3 RX (PB11) */
@@ -516,7 +526,7 @@ On the receiving end (a second Blue Pill with a MAX485 module), the code listens
 #define RX_BUF_SIZE 128
 uint8_t rx_buf[RX_BUF_SIZE];
 uint8_t rx_pos = 0;
-uint8_t msg_ready = 0;
+volatile uint8_t msg_ready = 0;   /* Set in the interrupt, read in main */
 
 void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
     if (huart->Instance == USART3) {
@@ -531,6 +541,9 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart) {
         HAL_UART_Receive_IT(&huart3, &rx_buf[rx_pos], 1);
     }
 }
+
+/* Before the main loop, start the first reception: */
+/* HAL_UART_Receive_IT(&huart3, &rx_buf[0], 1); */
 
 /* In main loop: */
 /* if (msg_ready) { process rx_buf (skip STX at index 0); msg_ready = 0; } */
@@ -620,7 +633,7 @@ int main(void) {
 <InArticleAd />
 
 
-The NEO-6M accepts UBX binary commands alongside NMEA. You can disable unwanted NMEA sentences to reduce the data load. For example, to disable the GSV (satellites in view) sentence on UART1:
+The firmware uses only two of the sentences that the NEO-6M sends. The others fill the buffer for nothing. The receiver accepts binary commands in the UBX format of its maker, u-blox, and one of them switches a sentence off. For example, to switch off the GSV (satellites in view) sentence on UART1:
 
 ```c title="main.c"
 /* UBX-CFG-MSG: disable GSV on UART1 */
@@ -646,7 +659,7 @@ void gps_configure(void) {
 }
 ```
 
-Call `gps_configure()` once after startup, before the main loop. The NEO-6M acknowledges UBX commands with a UBX-ACK message, but for simplicity we do not parse the acknowledgment here.
+Call `gps_configure()` once, before the main loop. The NEO-6M answers with a UBX-ACK message, which this code does not read.
 
 ## Project File Structure
 
@@ -673,13 +686,13 @@ Call `gps_configure()` once after startup, before the main loop. The NEO-6M ackn
 
 
 <Steps>
-1. **Test GPS reception first.** Flash the firmware and open a serial terminal on USART2 (the Bluetooth UART). Before pairing Bluetooth, you can connect a USB-serial adapter to PA2/PA3 to see the output. If the GPS module has a fix (outdoors, or near a window), you should see latitude and longitude. If you see "NO FIX", wait a few minutes for satellite acquisition. A cold start can take 5 to 15 minutes.
+1. **Test GPS reception first.** Flash the firmware. Connect a USB-serial adapter to PA2/PA3 (USART2) and open a serial terminal. Outdoors or near a window you should see latitude and longitude. If you see "NO FIX", wait: a first start can take 5 to 15 minutes.
 
-2. **Test Bluetooth pairing.** Power on the HC-05 (fast-blinking LED). On your phone, scan for Bluetooth devices and pair with "GPS_Tracker" (or "HC-05" if not yet renamed). Open a serial terminal app, connect, and verify that GPS strings appear every 2 seconds.
+2. **Test Bluetooth pairing.** Power the HC-05 (its LED blinks fast). On your phone, pair with "GPS_Tracker" (or "HC-05" if you have not renamed it). Open a serial terminal app, connect, and check that a position line appears every 2 seconds.
 
-3. **Test RS-485.** Connect two MAX485 modules with twisted pair or two long jumper wires. On the receiving end, connect another USB-serial adapter to the MAX485 RO pin (or use a second Blue Pill as the remote node). Verify that the STX-framed position messages arrive correctly. Test with a few meters of wire first, then extend to longer distances.
+3. **Test RS-485.** Connect two MAX485 modules with twisted pair. At the far end, connect a USB-serial adapter to the MAX485 RO pin, or use a second Blue Pill as the remote node. Check that the framed position messages arrive. Start with a few meters of wire, then make it longer.
 
-4. **Verify LED behavior.** With no GPS fix, the LED should be steady on. With a fix, it should blink (short flash every second).
+4. **Check the LED.** With no GPS fix it is on. With a fix it gives a short flash every second.
 </Steps>
 
 ## Production Notes
@@ -688,16 +701,16 @@ Call `gps_configure()` once after startup, before the main loop. The NEO-6M ackn
 
 
 :::tip[GPS antenna placement]
-The NEO-6M ceramic patch antenna must face the sky with no metal above it. On a PCB, place the GPS module at the board edge with a ground plane underneath but no copper or components above. Keep switching power supplies and high-speed digital traces away from the antenna area. Indoor reception is poor; a window-mounted external antenna with a U.FL connector dramatically improves fix reliability.
+The NEO-6M ceramic patch antenna must face the sky with no metal above it. On a PCB, place the GPS module at the board edge with a ground plane underneath but no copper or components above. Keep switching power supplies and fast digital traces away from the antenna. Reception indoors is poor. An external antenna at a window, on the U.FL connector, gives a fix much more often.
 :::
 
-**Bluetooth range.** The HC-05 is a Class 2 device with a rated range of about 10 meters. In practice, with clear line of sight, you can get 20 to 30 meters. Walls and metal objects reduce this significantly. For longer range, consider the HC-12 (433 MHz, up to 1 km) or an ESP32 with BLE.
+**Bluetooth range.** The HC-05 is rated for about 10 meters. With a clear line of sight it can reach 20 to 30 meters, and walls and metal reduce this. For more range, use an HC-12 (433 MHz, up to 1 km).
 
-**RS-485 termination and biasing.** For cable runs longer than a few meters, add 120 ohm termination resistors at each end of the bus (between A and B). For very long runs, add bias resistors: pull A to VCC through 390 ohm and B to GND through 390 ohm. This ensures a defined idle state when no device is driving the bus.
+**RS-485 termination and biasing.** A long bus needs a 120 ohm termination resistor between A and B at each of its two ends, and nowhere else. When no node drives the bus, A and B float and a receiver can read noise as data. Bias resistors prevent this: pull A to VCC through 390 ohm and B to GND through 390 ohm, at one place on the bus.
 
-**Baud rate limitations.** At 9600 baud, you can push RS-485 over 1200 meters. At 115200 baud, the maximum reliable distance drops to about 100 to 200 meters, depending on cable quality. For GPS data at 2-second intervals, 9600 baud is more than sufficient and gives you maximum range.
+**Baud rate limitations.** At 9600 baud, RS-485 can reach about 1200 meters. At 115200 baud, the reliable distance falls to about 100 to 200 meters, depending on the cable. A position every 2 seconds needs no more than 9600 baud.
 
-**NMEA checksum validation.** Production firmware should validate the NMEA checksum before using any parsed data. The checksum is the XOR of all characters between the dollar sign and the asterisk. Corrupted sentences (from noise or buffer overruns) will fail the check and should be discarded:
+**NMEA checksum validation.** Production firmware should check the NMEA checksum before it uses a sentence. The checksum is the XOR of all characters between the dollar sign and the asterisk. A sentence damaged by noise, or by a buffer that was read too late, fails the check and must be discarded:
 
 ```c title="main.c"
 /* This function uses strtol() from <stdlib.h>. If you add it to your
@@ -723,7 +736,7 @@ uint8_t nmea_verify_checksum(const char *sentence) {
 }
 ```
 
-Add `if (!nmea_verify_checksum(nmea_line)) return;` at the top of `parse_rmc` and `parse_gga` for robust operation.
+Add `if (!nmea_verify_checksum(nmea_line)) return;` as the first line of `parse_rmc` and `parse_gga`.
 
 <SensorActuatorInterfacingStm32Comments />
 
