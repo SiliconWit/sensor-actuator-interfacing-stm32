@@ -56,17 +56,17 @@ A positioning system that finds its zero position at startup (homing), lets you 
 
 A bipolar stepper motor has two coils (phases) and four wires. When the coils are energized in sequence, the rotor moves one step at a time. A standard NEMA 17 has 200 steps per revolution, which is 1.8 degrees per step. The motor has no sensor: the controller counts the steps it sends and assumes that the rotor followed.
 
-A driver can also hold the rotor between two full steps by sharing the current between the coils. This is microstepping. It gives finer positions and smoother motion, with less torque at each position.
+A driver can also hold the rotor between two full steps by sharing the current between the coils. This is microstepping. It gives finer positions and smoother motion. The motor's total holding torque stays about the same, but the torque that moves the rotor by one microstep is much smaller: about $\sin(90^\circ / N)$ of the full-step value for $N$ microsteps per full step. Under load, a single microstep may not move the rotor at all, so a finer step does not always mean a finer position.
 
 **Stepping modes:**
 
-| Mode | Steps/Rev | Resolution | Torque | Smoothness |
+| Mode | Steps/Rev | Resolution | Torque for one microstep | Smoothness |
 |------|-----------|------------|--------|------------|
-| Full step | 200 | 1.8 deg | 100% rated | Rough, noisy |
-| Half step | 400 | 0.9 deg | ~70% rated | Moderate |
-| 1/4 step | 800 | 0.45 deg | ~50% rated | Smooth |
-| 1/8 step | 1600 | 0.225 deg | ~40% rated | Very smooth |
-| 1/16 step | 3200 | 0.1125 deg | ~30% rated | Smoothest |
+| Full step | 200 | 1.8 deg | 100% | Rough, noisy |
+| Half step | 400 | 0.9 deg | ~71% | Moderate |
+| 1/4 step | 800 | 0.45 deg | ~38% | Smooth |
+| 1/8 step | 1600 | 0.225 deg | ~20% | Very smooth |
+| 1/16 step | 3200 | 0.1125 deg | ~10% | Smoothest |
 
 **Key terms:**
 - **Holding torque**: the torque of the motor when it is energized and not moving (typically 0.2 to 0.5 Nm for NEMA 17)
@@ -135,7 +135,7 @@ $$
 V_{ref} = I_{max} \times 8 \times R_{sense}
 $$
 
-With the usual 0.1 ohm resistors, $V_{ref} = 0.8 \times I_{max}$. For a motor rated at 1.2A, set $V_{ref} = 0.8 \times 1.2 = 0.96$ V.
+With the usual 0.1 ohm resistors, $V_{ref} = 0.8 \times I_{max}$. For a motor rated at 1.2A, set $V_{ref} = 0.8 \times 1.2 = 0.96$ V. Read the code printed on your module's sense resistors first: R100 is 0.1 ohm, but R050 (0.05 ohm) and R068 (0.068 ohm) are also common, and with those the same 0.96 V would let 2.4 A or 1.8 A flow.
 
 :::caution[Capacitor Required]
 The A4988 module needs a 100 uF electrolytic capacitor across VMOT and GND, as close to the module as possible. Without it, voltage spikes from the motor coils can destroy the driver chip. Many small A4988 carrier boards do not include it, so check yours and add one if it is missing.
@@ -193,7 +193,7 @@ The Blue Pill GND and the 12V supply GND must be connected together. A voltage i
 
 
 <Steps>
-1. **Create a new STM32CubeIDE project** for STM32F103C8Tx.
+1. **Create a new STM32CubeIDE project** for STM32F103C8Tx. Set **SYS** Debug to **Serial Wire**. After reset, PB3 and PB4 belong to the JTAG debug port, not to GPIO; Serial Wire frees them for MS1 and MS2. Without it, the program cannot set MS1 and MS2 (PB4 even has a pull-up in JTAG mode), the driver can run at the wrong microstep size, and every move has the wrong length.
 
 2. **TIM2 for step pulse generation.** In Timers, enable TIM2 with Clock Source set to Internal Clock. Leave the channels disabled (we use the update interrupt and drive PA0 as a normal GPIO output). Set Prescaler to 71 (72 MHz / 72 = 1 MHz tick). ARR (period) will be set dynamically in code. Enable TIM2 global interrupt in NVIC.
 
@@ -328,7 +328,7 @@ The limit switches are normally closed (NC) between the pin and GND, with the in
 #include <stdio.h>
 
 /* --- Peripheral handles --- */
-static TIM_HandleTypeDef htim2;  /* Step pulse timer */
+TIM_HandleTypeDef htim2;  /* Step pulse timer; not static: TIM2_IRQHandler uses it */
 static TIM_HandleTypeDef htim3;  /* Encoder timer */
 static UART_HandleTypeDef huart1;
 
@@ -508,6 +508,7 @@ static void Motion_StartHoming(uint8_t phase)
         period = Speed_To_Period((float)HOMING_BACKOFF);
         motion_state = MOTION_HOMING_FINE;
     }
+    step_count = 0;  /* the seek phase counts its steps */
 
     __HAL_TIM_SET_AUTORELOAD(&htim2, period);
     __HAL_TIM_SET_COUNTER(&htim2, 0);
@@ -537,6 +538,10 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
         if (LimitHome_Read()) {
             Motion_Stop();
             homing_next_phase = 1;  /* Main loop starts backoff */
+        } else if (++step_count > MAX_TRAVEL_STEPS + STEPS_PER_REV) {
+            /* Farther than the whole travel: the switch is not working */
+            Motion_Stop();
+            sys_state = SYS_ERROR;
         }
         return;
     }
@@ -637,6 +642,11 @@ static void MX_GPIO_Init(void)
     __HAL_RCC_GPIOA_CLK_ENABLE();
     __HAL_RCC_GPIOB_CLK_ENABLE();
     __HAL_RCC_GPIOC_CLK_ENABLE();
+
+    /* PB3 and PB4 are JTAG pins after reset. Keep SWD (PA13, PA14)
+       for the ST-Link and release PB3, PB4 for MS1, MS2. */
+    __HAL_RCC_AFIO_CLK_ENABLE();
+    __HAL_AFIO_REMAP_SWJ_NOJTAG();
 
     /* PA0: STEP (output), PA1: DIR (output), PA2: ENABLE (output) */
     GPIO_InitStruct.Pin = GPIO_PIN_0 | GPIO_PIN_1 | GPIO_PIN_2;
@@ -820,6 +830,13 @@ int main(void)
     {
         LED_Update();
 
+        /* Homing found no switch: switch the motor off and stop here */
+        if (sys_state == SYS_ERROR) {
+            Stepper_Enable(0);
+            UART_Print("ERROR: home switch not found. Check it, then reset.\r\n");
+            while (1) { }
+        }
+
         /* Handle homing phase transitions (deferred from ISR) */
         if (sys_state == SYS_HOMING) {
             if (homing_next_phase >= 0) {
@@ -965,7 +982,9 @@ If you swap the two wires of one coil, the motor turns the other way. If you con
 
 6. **Test the end limit switch.** Set a target beyond the physical travel range. The motor should stop when it hits the end limit, and the LED blinks rapidly. Press the encoder button to acknowledge and clear the limit state.
 
-7. **Verify position accuracy.** Command moves to specific positions and back to zero. The motor should return to the same physical location each time. If it drifts, the motor is missing steps (increase current, reduce max speed, or check the mechanical load).
+7. **Verify position accuracy.** First check the scale: put a paper mark on the shaft and command 1600 steps. The mark must make exactly one turn. Half a turn or two turns means the microstep setting is wrong (check MS1 to MS3 and the Serial Wire setting). With a lead screw of pitch $p$ mm, 16000 steps must move the carriage $10p$ mm; measure it with a caliper. Then command moves to specific positions and back to zero. The motor should return to the same physical location each time. If it drifts, the motor is missing steps (increase current, reduce max speed, or check the mechanical load).
+
+8. **Test the homing fault.** Uncouple the motor from the axis, so that its shaft turns freely. Short the two wires of the home switch together (a shorted NC switch never opens, so home is never seen) and reset. The motor turns for one full travel plus one revolution (17600 steps, 11 turns), then switches off, and the terminal prints the error. Without this limit, a failed switch makes the motor push against the end of the axis without end.
 </Steps>
 
 :::tip[Instrument it]
@@ -979,7 +998,7 @@ A stepper runs open loop: when it skips a step, the position is wrong and nothin
 
 **Resonance.** A stepper has speeds (typically 80 to 120 full steps/sec for NEMA 17) at which it vibrates strongly and loses torque. Microstepping reduces this. If the motor buzzes loudly at one speed, do not cruise at that speed: accelerate through it quickly.
 
-**Microstepping and torque.** Finer microstepping gives less torque at each position, as the stepping mode table shows. If you need both fine resolution and high torque, use a larger motor or a gearbox.
+**Microstepping and torque.** Finer microstepping gives less torque for each microstep, as the stepping mode table shows. If you need both fine resolution and high torque, use a larger motor or a gearbox.
 
 **Motor heating.** A stepper draws its rated current even standing still, so it is always warm. If it moves only now and then, switch it off with the ENABLE pin while it rests. Switched off, it has no holding torque, so do not do this if gravity or a spring can move the axis.
 

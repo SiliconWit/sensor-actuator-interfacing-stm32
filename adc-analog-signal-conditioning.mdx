@@ -135,15 +135,17 @@ HAL_ADC_Start(&hadc1);
 /* USER CODE END 2 */
 
 while (1) {
-    HAL_ADC_PollForConversion(&hadc1, 10);
-    adc_raw = HAL_ADC_GetValue(&hadc1);
-    voltage = (float)adc_raw * 3.3f / 4095.0f;
+    /* Use the value only if the conversion finished within 10 ms */
+    if (HAL_ADC_PollForConversion(&hadc1, 10) == HAL_OK) {
+        adc_raw = HAL_ADC_GetValue(&hadc1);
+        voltage = (float)adc_raw * 3.3f / 4095.0f;
+    }
     HAL_ADC_Start(&hadc1);  /* Restart for next conversion */
     HAL_Delay(250);
 }
 ```
 
-This works, but the program stands still while it waits for each conversion. Three channels need a better way, shown in the DMA section.
+The time limit matters: if the ADC is not running (a wrong clock, a missing start), the poll returns `HAL_TIMEOUT` after 10 ms and the old value is kept, instead of reading a register that holds nothing new. This works, but the program stands still while it waits for each conversion. Three channels need a better way, shown in the DMA section.
 
 ## Voltage Divider Sensors
 
@@ -328,7 +330,7 @@ Polling three channels one at a time keeps the program waiting. Two features of 
 
 4. **Connectivity > USART2**: enable in Asynchronous mode, 115200 baud, 8N1. This uses PA2 (TX) and PA3 (RX).
 
-5. **GPIO Outputs**: configure PB0, PB1, PB3, PB4, PB5 as GPIO_Output for the LED bar graph. Configure PC13 as GPIO_Output for the alarm LED.
+5. **GPIO Outputs**: configure PB0, PB1, PB3, PB4, PB5 as GPIO_Output for the LED bar graph. Configure PC13 as GPIO_Output for the alarm LED. PB3 and PB4 are JTAG pins after reset: keep **SYS** Debug at **Serial Wire**, as in the GPIO lesson, so that they become free for GPIO and the ST-Link still connects.
 
 6. **Generate code.**
 </Steps>
@@ -526,7 +528,8 @@ void CheckAlarmThreshold(float temperature, float threshold_voltage) {
     float threshold_temp = TEMP_BAR_MIN
         + (threshold_voltage / 3.3f) * (TEMP_BAR_MAX - TEMP_BAR_MIN);
 
-    if (temperature > threshold_temp) {
+    /* -999 means a broken or shorted sensor: blink, never stay quiet */
+    if (temperature < -900.0f || temperature > threshold_temp) {
         /* Alarm: blink on-board LED (active low) */
         HAL_GPIO_TogglePin(GPIOC, GPIO_PIN_13);
     } else {
@@ -602,7 +605,7 @@ int main(void) {
 
 2. **HAL_ADC_Start_DMA** starts the continuous scan. DMA copies each result into `adc_dma_buf[0..2]` in the order of the scan list (Rank 1, 2, 3), then starts again at index 0, so the array always holds the newest readings.
 
-3. **ADC_To_Temperature** solves the divider for the thermistor resistance, then uses the Beta equation. It returns -999 when the ADC value is at either end of the range, which means the sensor is disconnected or shorted.
+3. **ADC_To_Temperature** solves the divider for the thermistor resistance, then uses the Beta equation. It returns -999 when the ADC value is at either end of the range, which means the sensor is disconnected or shorted. The alarm treats -999 as an alarm: a cut wire must not look like a cold room.
 
 4. **UpdateLedBarGraph** turns the temperature into a level from 0 to 5, one LED for each 5 degrees. At 15 degrees C all LEDs are off, and at 40 degrees C all five are on.
 
@@ -610,6 +613,17 @@ int main(void) {
 
 6. **The main loop** reads the array, converts the values, sets the outputs, and prints 4 times a second.
 </Steps>
+
+### Check it
+
+A number on the terminal is not yet a measurement. Compare each channel with something you trust:
+
+- **Potentiometer.** Put a multimeter between PA0 and GND. The printed voltage should agree within about 10 mV. Then measure the 3.3V pin: if it reads 3.25 V, the printed voltages are 1.5% high, because the code assumes 3.30 V. The thermistor and the LDR are not affected: their dividers run from the same supply as the ADC reference, so the supply cancels.
+- **Thermistor, one fixed point.** Put the thermistor (in a thin plastic bag) into a cup of crushed ice with a little water, stirred. That mixture is 0 °C. The terminal should show 0 ± 1 °C (raw value near 939). With a 5% fixed resistor the error can reach about 1 °C; with a 1% resistor, about 0.2 °C.
+- **Room and hand.** At room temperature, compare with a thermometer beside the thermistor; hold it in your fingers and it should rise towards 30 to 32 °C within a minute.
+- **Fault.** Pull the thermistor out: the terminal shows -999 and PC13 blinks.
+
+If the ice reading is a few degrees off, check the B-value and the 10K at 25 °C in your thermistor's datasheet first. One degree is about 45 ADC codes near 25 °C, so a jumping last digit is noise, not temperature.
 
 ## Steinhart-Hart vs. Beta Equation
 

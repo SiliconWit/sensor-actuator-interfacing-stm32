@@ -109,8 +109,8 @@ Some UART links add flow control: extra wires (RTS and CTS) or special character
 | PB11 | USART3_RX | MAX485 RO |
 | PB1 | GPIO Output | MAX485 DE + RE (tied together) |
 | PC13 | GPIO Output | GPS fix LED (onboard, active low) |
-| 3.3V | Power | NEO-6M VCC, HC-05 VCC |
-| 5V | Power | MAX485 VCC (if 5V module) |
+| 3.3V | Power | NEO-6M VCC |
+| 5V | Power | HC-05 VCC, MAX485 VCC (if 5V module) |
 | GND | Ground | All modules GND |
 
 ### RS-485 MAX485 Wiring Detail
@@ -129,7 +129,7 @@ Some UART links add flow control: extra wires (RTS and CTS) or special character
 The DE (Driver Enable) and RE (Receiver Enable, active low) pins are tied together. When PB1 is high, the module transmits. When PB1 is low, it receives. This is half-duplex: one pair of wires carries data in both directions, but only one direction at a time.
 
 :::caution[HC-05 voltage levels]
-The HC-05 uses 3.3V logic, but its carrier board often has a 5V regulator. Measure the TX pin of your module. If it gives 3.3V, connect it directly to PA3. If it gives 5V (rare), put a voltage divider (1K + 2K) between HC-05 TX and PA3. The 3.3V of the STM32 TX pin is enough for the HC-05 RX pin.
+The HC-05 chip runs on 3.3V. Its carrier board has a 3.3V regulator that needs about 3.6 to 6V at VCC, so power the board from 5V, not from 3.3V. Its signal pins stay at 3.3V logic. Measure the TX pin of your module. If it gives 3.3V, connect it directly to PA3. If it gives 5V (rare), put a voltage divider (1K + 2K) between HC-05 TX and PA3. The 3.3V of the STM32 TX pin is enough for the HC-05 RX pin.
 :::
 
 ## CubeMX Configuration
@@ -279,7 +279,7 @@ $$
 48 + \frac{7.038}{60} = 48.1173^\circ \text{ N}
 $$
 
-Longitude has three digits of degrees (`dddmm.mmmm`), so `01131.000` is $11 + 31.000/60 = 11.5167^\circ$ E. The function `nmea_to_degrees` below does this conversion.
+Longitude has three digits of degrees (`dddmm.mmmm`), so `01131.000` is $11 + 31.000/60 = 11.5167^\circ$ E. The function `nmea_to_degrees` below does this conversion. It works in `float`, which holds the raw minutes to about 1 to 2 m on the ground, close to the NEO-6M's own accuracy of about 2.5 m; use `double` if you need more.
 
 ### GPS Data Structure and Parser
 
@@ -299,6 +299,7 @@ typedef struct {
 } gps_data_t;
 
 gps_data_t gps;
+uint32_t gps_last_rmc_tick = 0;  /* time of the last RMC sentence */
 
 /* Extract the nth comma-separated field from an NMEA sentence */
 static char* nmea_field(char *sentence, int index) {
@@ -368,6 +369,7 @@ void parse_rmc(char *sentence) {
         gps.speed_knots = atof(spd);
         gps.course_deg  = atof(crs);
     }
+    gps_last_rmc_tick = HAL_GetTick();  /* the receiver is still talking */
 }
 
 void parse_gga(char *sentence) {
@@ -420,13 +422,14 @@ void bt_send_position(void) {
         if (lat < 0) lat = -lat;
         if (lon < 0) lon = -lon;
 
+        /* 5 decimals: 0.00001 degree is about 1.1 m (4 decimals: 11 m) */
         int lat_deg = (int)lat;
-        int lat_frac = (int)((lat - lat_deg) * 10000);
+        int lat_frac = (int)((lat - lat_deg) * 100000);
         int lon_deg = (int)lon;
-        int lon_frac = (int)((lon - lon_deg) * 10000);
+        int lon_frac = (int)((lon - lon_deg) * 100000);
 
         snprintf(bt_tx_buf, BT_TX_SIZE,
-                 "LAT:%s%d.%04d LON:%s%d.%04d SPD:%.1fkn SAT:%d %02d:%02d:%02d\r\n",
+                 "LAT:%s%d.%05d LON:%s%d.%05d SPD:%.1fkn SAT:%d %02d:%02d:%02d\r\n",
                  lat_sign, lat_deg, lat_frac, lon_sign, lon_deg, lon_frac,
                  gps.speed_knots, gps.satellites,
                  gps.hour, gps.minute, gps.second);
@@ -502,12 +505,12 @@ void rs485_send_position(void) {
     if (lon < 0) lon = -lon;
 
     int lat_deg = (int)lat;
-    int lat_frac = (int)((lat - lat_deg) * 10000);
+    int lat_frac = (int)((lat - lat_deg) * 100000);
     int lon_deg = (int)lon;
-    int lon_frac = (int)((lon - lon_deg) * 10000);
+    int lon_frac = (int)((lon - lon_deg) * 100000);
 
     snprintf(rs485_tx_buf, RS485_TX_SIZE,
-             "\x02LAT:%s%d.%04d,LON:%s%d.%04d,SAT:%d\x03",
+             "\x02LAT:%s%d.%05d,LON:%s%d.%05d,SAT:%d\x03",
              lat_sign, lat_deg, lat_frac, lon_sign, lon_deg, lon_frac,
              gps.satellites);
 
@@ -611,6 +614,10 @@ int main(void) {
             gps_process_buffer();
         }
 
+        /* No RMC for 3 s: the GPS is silent or unplugged, so the last
+           position is old. Report no fix rather than an old place. */
+        if (now - gps_last_rmc_tick > 3000) gps.fix_valid = 0;
+
         /* Relay position every 2 seconds */
         if (now - last_relay_tick >= RELAY_INTERVAL_MS) {
             last_relay_tick = now;
@@ -686,11 +693,11 @@ Call `gps_configure()` once, before the main loop. The NEO-6M answers with a UBX
 
 
 <Steps>
-1. **Test GPS reception first.** Flash the firmware. Connect a USB-serial adapter to PA2/PA3 (USART2) and open a serial terminal. Outdoors or near a window you should see latitude and longitude. If you see "NO FIX", wait: a first start can take 5 to 15 minutes.
+1. **Test GPS reception first.** Flash the firmware. Connect a USB-serial adapter to PA2/PA3 (USART2) and open a serial terminal. Outdoors or near a window you should see latitude and longitude. If you see "NO FIX", wait: a first start can take 5 to 15 minutes. Then check the numbers: stand still in the open for five minutes and compare with the position a phone map shows for the same spot. They should agree within about 5 to 10 m (one 0.00001 step is 1.1 m). The time must match UTC, not your local time. Unplug the GPS TX wire: within about 5 seconds (3 s of silence, then the next 2 s report) the output must change to "NO FIX".
 
 2. **Test Bluetooth pairing.** Power the HC-05 (its LED blinks fast). On your phone, pair with "GPS_Tracker" (or "HC-05" if you have not renamed it). Open a serial terminal app, connect, and check that a position line appears every 2 seconds.
 
-3. **Test RS-485.** Connect two MAX485 modules with twisted pair. At the far end, connect a USB-serial adapter to the MAX485 RO pin, or use a second Blue Pill as the remote node. Check that the framed position messages arrive. Start with a few meters of wire, then make it longer.
+3. **Test RS-485.** Connect two MAX485 modules with twisted pair. At the far end, connect a USB-serial adapter to the MAX485 RO pin, or use a second Blue Pill as the remote node. Check that the framed position messages arrive. Start with a few meters of wire, then make it longer. Count them: in 10 minutes with a fix you expect 300 messages, every one complete from STX to ETX. A missing or cut message means a termination, bias or DE timing fault.
 
 4. **Check the LED.** With no GPS fix it is on. With a fix it gives a short flash every second.
 </Steps>
@@ -736,7 +743,7 @@ uint8_t nmea_verify_checksum(const char *sentence) {
 }
 ```
 
-Add `if (!nmea_verify_checksum(nmea_line)) return;` as the first line of `parse_rmc` and `parse_gga`.
+Add `if (!nmea_verify_checksum(sentence)) return;` as the first line of `parse_rmc` and `parse_gga`. Test it first on the two example sentences near the top of the NMEA section: their checksums, 4D and 61, are correct, so both must pass; change one digit of the position and the check must fail.
 
 <SensorActuatorInterfacingStm32Comments />
 

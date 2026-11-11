@@ -108,7 +108,7 @@ A servo needs a 50 Hz signal (20 ms period). Choose the prescaler so that one co
 
 | Parameter | Calculation | Value |
 |-----------|-------------|-------|
-| Timer clock | System clock | 72 MHz |
+| Timer clock | APB1 runs at 36 MHz, but its timers get twice the bus clock when the APB1 prescaler is not 1 | 72 MHz |
 | PSC | 72 MHz / 1 MHz target = 72 | 71 |
 | Counter clock | 72 MHz / (71 + 1) | 1 MHz (1 us per tick) |
 | ARR | 20 ms / 1 us = 20000 | 19999 |
@@ -153,7 +153,7 @@ Create a new project for the STM32F103C8Tx, as in the GPIO lesson, with the 72 M
 
 3. The buzzer on Channel 2 uses the same counter, so it starts with the same 1 kHz. The code changes the TIM3 ARR to play other tones. Set the initial Pulse to **0** (buzzer off).
 
-4. Set both channels to PWM mode 1 with High polarity.
+4. Set both channels to PWM mode 1 with High polarity, and enable auto-reload preload as for TIM2. The buzzer code changes ARR while the counter runs. Without preload, a new ARR below the present count makes the counter run on to 65535 first, and the motor loses its pulses for about 65 ms.
 </Steps>
 
 ### ADC1 Setup (Potentiometers)
@@ -212,12 +212,12 @@ Create a new project for the STM32F103C8Tx, as in the GPIO lesson, with the 72 M
 | PB10 | Push button (other side to GND) | Motor toggle, pulled up internally |
 | 3.3V | Pot 1 and Pot 2 top pins | ADC reference |
 | GND | Pot 1 and Pot 2 bottom pins, button, buzzer GND | Common ground |
-| 5V | Servo VCC (red wires), L298N 5V logic | Servo and logic power |
+| 5V | Servo VCC (red wires) | Servo power (or the separate 5V supply below) |
 | GND | Servo GND (brown wires), L298N GND | Common ground |
-| Ext 12V | L298N motor power input (VS) | Motor power (or 5 to 6V for small motors) |
+| Ext 7 to 9V | L298N motor power input (VS) | Motor power. The L298N loses about 2 V, so 7 to 8 V suits a 6V motor; 12 V would overdrive it |
 
 :::caution[Power supply isolation]
-Do not power servos from the Blue Pill's 3.3V regulator. A servo that is blocked can draw 700 mA, which pulls the supply down and resets the microcontroller. Use a separate 5V supply for the servos and join its ground to the board ground, or the signal has no return path. The L298N module has its own regulator: give 6 to 12V to its VS terminal and it makes the 5V for its logic.
+Do not power servos from the Blue Pill's 3.3V regulator. A servo that is blocked can draw 700 mA, which pulls the supply down and resets the microcontroller. Use a separate 5V supply for the servos and join its ground to the board ground, or the signal has no return path. The L298N module has its own regulator: with its 5V jumper fitted, give 7 to 12V to its VS terminal and it makes the 5V for its logic. Its 5V terminal is then an output: do not join it to the Blue Pill 5V. Below about 7 V the regulator cannot make 5V.
 :::
 
 ## Servo Motor Control
@@ -236,6 +236,8 @@ A hobby servo holds the angle you command. It does not read the duty cycle: it m
 | 2.5 ms (2500 us) | 180 degrees |
 
 The pulse grows in a straight line with the angle: `pulse_us = 500 + (angle * 2000) / 180`. For 90 degrees: 500 + (90 × 2000) / 180 = 1500 us. With a 1 us count, that number goes directly into CCR.
+
+These widths are nominal. Many SG90s reach their end stop before 500 or 2500 us; the servo then buzzes, pushes against the stop and draws its stall current until it overheats. Turn each pot to its ends and listen. If a servo buzzes there, narrow `SERVO_MIN_PULSE` and `SERVO_MAX_PULSE` (for example to 600 and 2400) until it is quiet.
 
 ## DC Motor with H-Bridge
 
@@ -266,13 +268,13 @@ A passive buzzer sounds at the frequency you drive it with, so here the period i
 | Note | Frequency (Hz) | ARR value (1 MHz clock) |
 |------|----------------|-------------------------|
 | C4 | 262 | 3816 |
-| D4 | 294 | 3401 |
-| E4 | 330 | 3030 |
-| F4 | 349 | 2865 |
-| G4 | 392 | 2551 |
+| D4 | 294 | 3400 |
+| E4 | 330 | 3029 |
+| F4 | 349 | 2864 |
+| G4 | 392 | 2550 |
 | A4 | 440 | 2272 |
-| B4 | 494 | 2024 |
-| C5 | 523 | 1912 |
+| B4 | 494 | 2023 |
+| C5 | 523 | 1911 |
 
 To play a tone: set `TIM3->ARR` to the note value and `TIM3->CCR2` to ARR/2 (50% duty). To stop: set `TIM3->CCR2` to 0.
 
@@ -318,9 +320,9 @@ This code goes into the user sections of the generated `main.c`. The motor does 
 #define MOTOR_RAMP_DELAY  20     /* ms between ramp steps */
 
 /* Buzzer note ARR values (timer clock = 1 MHz) */
-#define NOTE_C5           1912
-#define NOTE_E5           1517
-#define NOTE_G5           1275
+#define NOTE_C5           1911   /* 523 Hz */
+#define NOTE_E5           1516   /* 659 Hz */
+#define NOTE_G5           1275   /* 784 Hz */
 #define NOTE_SILENCE      0
 
 /* Button debounce */
@@ -647,9 +649,9 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 
 3. **Test the DC motor.** Press the button. The motor speeds up smoothly to 70% in about 1.4 seconds (70 steps of 20 ms). Press again and it slows to a stop. To reverse the motor, swap the levels of PB0 and PB1 in the code.
 
-4. **Check with an oscilloscope.** On PA0 you see a 50 Hz signal whose pulse width changes as you turn the pot. On PA6 you see the 1 kHz motor PWM, and its duty cycle matches the percentage on the serial terminal.
+4. **Check with an oscilloscope.** On PA0 you see a 50 Hz signal whose pulse width changes as you turn the pot. On PA6 you see the 1 kHz motor PWM, and its duty cycle matches the percentage on the serial terminal. Without an oscilloscope, a multimeter on DC volts shows the average: PA6 at 70% should read about 0.70 × 3.3 = 2.3 V, and PA0 at 90 degrees about 3.3 × 1.5 / 20 = 0.25 V. A reading that is far off means CCR or ARR is not what you set (the average shows the duty cycle, not the frequency).
 
-5. **Test input capture.** Connect PA0 (the pan servo signal) to PB6 and print `ic_frequency`. It should read 50.
+5. **Test input capture.** Connect PA0 (the pan servo signal) to PB6 and print `ic_frequency`. It should read 50. A reading of 25 or 100 means the prescaler of one of the two timers is wrong. Both timers share one clock, so this test cannot find a wrong clock; the oscilloscope can.
 </Steps>
 
 ## Production Notes

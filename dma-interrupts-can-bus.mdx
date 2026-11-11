@@ -327,7 +327,7 @@ The MCP2551 is a transceiver: it changes the logic signals of the STM32 (TXD, RX
 
 2. **Enable CAN:** Under Connectivity, enable CAN. Set Prescaler = 4, Time Quanta in Bit Segment 1 = 13, Time Quanta in Bit Segment 2 = 4, ReSynchronization Jump Width = 1. This gives 500 kbps at 36 MHz APB1.
 
-3. **Enable ADC1:** Under Analog, enable ADC1 Channel 0 (PA0). Set Continuous Conversion Mode = Enabled and the sampling time to 239.5 cycles. In the Clock Configuration tab, set the ADC prescaler to /6 (12 MHz ADC clock). One conversion then takes 21 us. With a shorter sampling time the transfer-complete interrupt would fire so often that the main loop would almost stop.
+3. **Enable ADC1:** Under Analog, enable ADC1 Channel 0 (PA0). Set Continuous Conversion Mode = Enabled and the sampling time to 239.5 cycles. In the Clock Configuration tab, set the ADC prescaler to /6 (12 MHz ADC clock). One conversion then takes 21 us. The DMA buffer below holds 64 samples, so it fills every 1.34 ms and the DMA interrupts (half and complete) come about 1,500 times a second. With a buffer of 4 they would come about 24,000 times a second, and with a shorter sampling time even more often, until the main loop almost stops.
 
 4. **Enable DMA for ADC1:** In the DMA Settings tab of ADC1, add DMA1 Channel 1. Set Mode = Circular, Data Width = Half Word (16-bit).
 
@@ -393,7 +393,8 @@ void CAN_FilterConfig(void)
 
 ```c title="adc_dma.c (Node A)"
 /* Global variables */
-volatile uint16_t adc_dma_buffer[4];  /* DMA fills this continuously */
+#define ADC_BUF_LEN 64   /* 64 x 21 us = 1.34 ms per pass */
+volatile uint16_t adc_dma_buffer[ADC_BUF_LEN];  /* DMA fills this continuously */
 volatile uint32_t adc_averaged = 0;
 volatile uint8_t heartbeat_counter = 0;
 volatile uint8_t led_toggle_request = 0;
@@ -401,17 +402,17 @@ volatile uint8_t led_toggle_request = 0;
 /* Start DMA-based ADC in circular mode */
 void ADC_DMA_Start(void)
 {
-    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, 4);
+    HAL_ADC_Start_DMA(&hadc1, (uint32_t *)adc_dma_buffer, ADC_BUF_LEN);
 }
 
-/* DMA transfer complete callback - average 4 samples */
+/* DMA transfer complete callback - average the 64 samples */
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
     uint32_t sum = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < ADC_BUF_LEN; i++) {
         sum += adc_dma_buffer[i];
     }
-    adc_averaged = sum / 4;
+    adc_averaged = sum / ADC_BUF_LEN;
 }
 ```
 
@@ -717,7 +718,7 @@ int main(void)
 
     printf("Node B: CAN receiver ready\r\n");
 
-    uint8_t button_prev = GPIO_PIN_SET;
+    uint32_t last_low_tick = 0;  /* last time the button pin read low */
 
     while (1) {
         /* Process received sensor data */
@@ -738,13 +739,16 @@ int main(void)
             printf("Heartbeat: %u\r\n", received_heartbeat);
         }
 
-        /* Button press sends toggle command to Node A */
-        uint8_t button_now = HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0);
-        if (button_prev == GPIO_PIN_SET && button_now == GPIO_PIN_RESET) {
-            CAN_SendToggleCommand();
-            printf("Sent toggle command\r\n");
+        /* Button press sends toggle command to Node A. A press counts only
+           if the pin was high for the 50 ms before: contact bounce, at the
+           press and at the release, would otherwise send several commands */
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_RESET) {
+            if (HAL_GetTick() - last_low_tick > 50) {
+                CAN_SendToggleCommand();
+                printf("Sent toggle command\r\n");
+            }
+            last_low_tick = HAL_GetTick();
         }
-        button_prev = button_now;
 
         /* Bus-off recovery */
         uint32_t error = HAL_CAN_GetError(&hcan);
@@ -845,7 +849,7 @@ void CAN_PrintErrorCounters(void)
 
 5. **Press the button** on Node B. The onboard LED of Node A (PC13) toggles.
 
-6. **Remove one termination resistor** to see CAN errors. The error counters rise, and bus-off recovery messages may appear.
+6. **Check the bus wiring and the error counters.** With both nodes switched off, measure the resistance between CANH and CANL: two 120 ohm resistors in parallel give 60 ohm. 120 ohm means one is missing; about 40 ohm means three are fitted. On a short bench cable the bus may still work with a wrong termination, so measure it rather than trust it. Then unplug Node B while Node A runs. Node A's frames now get no acknowledge: in the debugger, its TEC (bits 16 to 23 of the CAN ESR register, as in `CAN_PrintErrorCounters()` below) climbs to 128 and stays there (error passive). A node alone on the bus does not reach bus-off. Plug Node B back in and the counter falls again.
 </Steps>
 
 ## Production Notes
@@ -879,7 +883,7 @@ void CAN_PrintErrorCounters(void)
 </Card>
 
 :::tip[Next Lesson]
-In the [capstone, the Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger), you combine the sensors, storage, display and wireless link of this course into one environmental monitoring station.
+In the [capstone, the Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger/), you combine the sensors, storage, display and wireless link of this course into one environmental monitoring station.
 :::
 
 <SensorActuatorInterfacingStm32Comments />

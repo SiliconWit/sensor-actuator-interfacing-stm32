@@ -183,9 +183,9 @@ If this is your first project, follow the CubeMX and CubeIDE setup in the [GPIO 
 
 5. **SPI1:** Under **Connectivity**, click **SPI1**, set Mode to **Full-Duplex Master**. In Parameter Settings (under Clock Parameters), set Prescaler to **16** (4.5 MHz). PA5 (SCK), PA6 (MISO), PA7 (MOSI) turn green. Then click **PA4** on the chip view and select **GPIO_Output** (SD card chip select). Under **Middleware**, enable **FATFS** with the **User-defined** interface, as in the SPI lesson.
 
-6. **GPIO outputs:** Click each pin on the chip view and select **GPIO_Output**: **PB12** (relay), **PB13** (buzzer), **PB14** (green LED), **PB15** (yellow LED), **PA8** (red LED), **PC13** (onboard heartbeat LED).
+6. **GPIO outputs:** Click each pin on the chip view and select **GPIO_Output**: **PB12** (relay), **PB13** (buzzer), **PB14** (green LED), **PB15** (yellow LED), **PA8** (red LED), **PC13** (onboard heartbeat LED). In **System Core > GPIO**, set the **GPIO output level** of PB12 to **High**: the relay module is active low, and `MX_GPIO_Init()` sets that level before any of your code runs.
 
-7. **GPIO inputs:** Click **PB0** on the chip view and select **GPIO_Input**. Click **PB1** and select **GPIO_Input**. Then go to **System Core > GPIO**, click **GPIO Settings** tab at the bottom, click the **PB0** row and set Pull-up/Pull-down to **Pull-up**. Do the same for **PB1**. Finally, under **System Core**, click **IWDG** and activate it with Prescaler **64** and Reload **4095**. The IWDG (independent watchdog) is a timer that resets the microcontroller if the program does not refresh it in time, here within about 6.5 seconds. It restarts a logger that has stopped responding when nobody is there to press reset.
+7. **GPIO inputs:** Click **PB0** on the chip view and select **GPIO_Input**. Click **PB1** and select **GPIO_Input**. Then go to **System Core > GPIO**, click **GPIO Settings** tab at the bottom, click the **PB0** row and set Pull-up/Pull-down to **Pull-up**. Do the same for **PB1**. Finally, under **System Core**, click **IWDG** and activate it with Prescaler **64** and Reload **4095**. The IWDG (independent watchdog) is a timer that resets the microcontroller if the program does not refresh it in time, here within about 6.5 seconds (between about 4.4 and 8.7 s, because its internal 40 kHz oscillator varies from chip to chip). It restarts a logger that has stopped responding when nobody is there to press reset.
 
 8. **Project Manager:** Click the **Project Manager** tab. Set Project Name to `MultiSensorLogger`, choose a project location, verify Toolchain / IDE is **STM32CubeIDE**. Click **GENERATE CODE**.
 
@@ -697,7 +697,7 @@ uint8_t SD_Logger_Check(void)
 ```
 
 :::note[FatFS in CubeMX]
-Enable FATFS under Middleware in CubeMX and set the interface to User-defined. CubeMX generates empty functions in `user_diskio.c`. You must fill `USER_initialize`, `USER_read`, `USER_write` and `USER_ioctl` with the SPI SD card code from the SPI lesson.
+Enable FATFS under Middleware in CubeMX and set the interface to User-defined. CubeMX generates empty functions in `user_diskio.c`. You must fill `USER_initialize`, `USER_read`, `USER_write` and `USER_ioctl` with the SPI SD card code from the SPI lesson. The card must start at 400 kHz or less: set the SPI prescaler to 256 at the start of `USER_initialize` and back to 16 at its end, or around `f_mount()` as the SPI lesson does.
 :::
 
 :::note[Linker note]
@@ -836,7 +836,7 @@ void Display_Update(I2C_HandleTypeDef *hi2c, SystemState *state)
 <InArticleAd />
 
 
-The alarm decision is made here, in the firmware, ten times a second. It does not depend on the SD card, the phone or any network, so the relay still switches when all of those have failed. The relay is on while the temperature is above the threshold, and the yellow LED warns within 5 degrees below it. Near the threshold, sensor noise alone can switch the relay many times; a band of two levels (on above the threshold, off only 0.5 to 1 degree below it) stops that.
+The alarm decision is made here, in the firmware, ten times a second. It does not depend on the SD card, the phone or any network, so the relay still switches when all of those have failed. The relay is on while the temperature is above the threshold, and the yellow LED warns within 5 degrees below it. Near the threshold, sensor noise alone can switch the relay many times; a band of two levels (on above the threshold, off only 0.5 degree below it) stops that, and the code uses it. A failed sensor is also an alarm: its last reading grows older every second, and an old normal value must not keep the light green.
 
 ```c title="alarm.c"
 #include "main.h"
@@ -856,7 +856,12 @@ void Alarm_Check(SystemState *state)
 
     float margin = state->current.threshold_temp - state->current.temperature;
 
-    if (state->current.temperature > state->current.threshold_temp) {
+    /* On above the threshold; once on, off only 0.5 degree below it.
+       A missing sensor counts as an alarm. */
+    float off_level = state->current.threshold_temp - 0.5f;
+    if (!state->bme280_ok ||
+        state->current.temperature > state->current.threshold_temp ||
+        (state->alarm_triggered && state->current.temperature > off_level)) {
         /* Alarm triggered */
         state->alarm_triggered = 1;
         HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, GPIO_PIN_RESET); /* Relay on (active low) */
@@ -1037,16 +1042,17 @@ int main(void)
             tick_sensor = now;
             sys.current.timestamp_ms = now;
 
-            /* Read BME280 with retry on failure */
+            /* Read BME280; a failed sensor is tried again on every pass */
             if (sys.bme280_ok) {
                 if (!BME280_Read(&hi2c1,
                     &sys.current.temperature,
                     &sys.current.humidity,
                     &sys.current.pressure)) {
                     sys.bme280_ok = 0;
-                    /* Attempt reinit */
-                    sys.bme280_ok = BME280_Init(&hi2c1);
                 }
+            }
+            if (!sys.bme280_ok) {
+                sys.bme280_ok = BME280_Init(&hi2c1);  /* Attempt reinit */
             }
 
             /* Read potentiometer threshold */
@@ -1169,17 +1175,17 @@ Test one part at a time: if everything is connected at once and nothing works, y
 <Steps>
 1. **Check the onboard LED.** It blinks at about 1 Hz (500 ms on, 500 ms off). This shows that the main loop runs.
 
-2. **Check the OLED.** Within half a second it shows the live data page. If it stays blank, check the I2C wiring (PB6 = SCL, PB7 = SDA) and that VCC is on 3.3V.
+2. **Check the OLED.** Within half a second it shows the live data page. If it stays blank, check the I2C wiring (PB6 = SCL, PB7 = SDA) and that VCC is on 3.3V. Until the BME280 is connected the station is in alarm, because a missing sensor is an alarm: red LED, relay and buzzer. That is correct.
 
-3. **Check the potentiometer.** Turn the knob. THR on the OLED changes between 15.0 and 50.0 degrees C. Any potentiometer from 1K to 100K works. With no potentiometer the value changes at random.
+3. **Add the BME280 sensor** on the same I2C bus as the OLED (PB6 SCL, PB7 SDA, 3.3V, GND). The addresses differ (OLED = 0x3C, BME280 = 0x76). Within a fraction of a second the alarm stops and the SYSTEM INFO page shows BME: OK. Pull one of its wires while the station runs: BME: FAIL and the alarm return at once, and they clear when you reconnect it.
 
-4. **Trigger the alarm.** Turn the potentiometer until THR is below the temperature T. The OLED changes from "ARMED" to "** ALARM **", the red LED (PA8) lights, the relay (PB12) switches on and the buzzer (PB13) sounds.
+4. **Check the potentiometer.** Turn the knob. THR on the OLED changes between 15.0 and 50.0 degrees C. Any potentiometer from 1K to 100K works. With no potentiometer the value changes at random.
 
-5. **Test the buttons.** Button 1 (PB0 to GND) changes the display page. Button 2 (PB1 to GND) arms and disarms the alarm. The internal pull-ups are on, so the buttons need no resistor.
+5. **Trigger the alarm.** Turn the potentiometer until THR is below the temperature T. The OLED changes from "ARMED" to "** ALARM **", the red LED (PA8) lights, the relay (PB12) switches on and the buzzer (PB13) sounds. Turn it back slowly: the alarm ends only when THR is more than 0.5 degree above T.
 
-6. **Add the BME280 sensor** on the same I2C bus as the OLED (PB6 SCL, PB7 SDA, 3.3V, GND). The addresses differ (OLED = 0x3C, BME280 = 0x76).
+6. **Test the buttons.** Button 1 (PB0 to GND) changes the display page. Button 2 (PB1 to GND) arms and disarms the alarm. The internal pull-ups are on, so the buttons need no resistor.
 
-7. **Test the SD card.** Let the logger run, then put the card in a computer and open datalog.csv. It has one line per second.
+7. **Test the SD card.** Let the logger run, then put the card in a computer and open datalog.csv. It has one line per second: after 10 minutes of uptime, about 600 lines, with time_ms rising by 1000 each line. Compare temp_c with a thermometer beside the sensor and with the JSON on the phone; all three should agree within about 1 degree. Then take the card out while the logger runs: SD: FAIL on the LOG page, while the display, the alarm and Bluetooth go on. Put it back: within a few seconds logging resumes at the end of the same file, provided your `USER_initialize` starts the card again each time it is called.
 
 8. **Pair the HC-05** and open a serial terminal on your phone or computer. A JSON line arrives every 2 seconds.
 </Steps>

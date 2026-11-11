@@ -1,6 +1,6 @@
 ---
 title: "RFID, NFC, and Identification Systems"
-description: "Interface the RC522 RFID reader over SPI, read and write MIFARE Classic 1K cards, build an access control state machine with OLED display and audio/visual feedback on the STM32 Blue Pill. Store authorized card UIDs in flash memory and manage cards with a master card."
+description: "Interface the RC522 RFID reader over SPI, read and write MIFARE Classic 1K cards, build an access control state machine with OLED display and audio/visual feedback on the STM32 Blue Pill. Manage the list of authorized card UIDs with a master card."
 contributors: "sam-macharia,lawrence-langat"
 pubDate: 2026-03-07
 tags: ["stm32", "rfid", "nfc", "spi", "rc522", "mifare", "access-control", "oled", "identification"]
@@ -44,7 +44,7 @@ An access control system that scans for RFID cards, reads the UID (the identity 
 | SPI bus | SPI1 (PA5 SCK, PA6 MISO, PA7 MOSI) |
 | I2C bus | I2C1 (PB6 SCL, PB7 SDA) |
 | Max authorized cards | 10 |
-| UID length supported | 4-byte and 7-byte |
+| UID length supported | 4-byte (MIFARE Classic 1K) |
 | Feedback | Green LED, red LED, passive buzzer |
 
 ## RFID and NFC Fundamentals
@@ -657,7 +657,9 @@ A reader cannot know how many cards are in its field, so the ISO 14443A standard
 4. **Authentication.** Before it reads or writes a block, the reader proves that it knows Key A or Key B of that sector. The MFRC522 does the Crypto-1 exchange itself.
 </Steps>
 
-The door project needs only steps 1 and 2, because it uses the UID alone.
+The door project uses the UID alone, so it needs steps 1 to 3. SELECT matters even without authentication: only a selected card obeys the HALT command that the program sends after each decision. A card that is not halted answers the next request 100 ms later, so a card held on the reader would be granted again and again, and in enroll mode it would be added and then removed.
+
+The code reads one round of anti-collision, which gives the whole UID only for 4-byte cards such as the MIFARE Classic 1K. A card with a 7-byte UID (NTAG stickers, MIFARE Ultralight) answers that round with 0x88, a sign that more bytes follow, and three bytes of its UID. Such cards would share most of their four bytes, so this program must not be used with them.
 
 ## Access Control State Machine
 
@@ -691,7 +693,7 @@ stateDiagram-v2
 
 **Master card behavior:** The first card scanned after power-on becomes the master card. When the master card is presented later, the system enters "enroll mode" for 10 seconds. In enroll mode, a card that is not on the list is added, and a card that is on the list is removed.
 
-The list is kept in RAM, so it is lost when the power is removed, and the next card scanned becomes the master. A real door must store the list in flash memory.
+The list is kept in RAM, so it is lost when the power is removed, and the next card scanned becomes the master. On a real door that means anyone who cuts the power and then shows any card owns the door. A real door must store the list in flash memory.
 
 ## Complete Project Code
 
@@ -1081,7 +1083,7 @@ int main(void)
 
     uint8_t card_uid[5];
     uint8_t tagType[2];
-    uint32_t enroll_timeout = 0;
+    uint32_t enroll_start = 0;  /* subtract times: works when the tick wraps */
     uint8_t enroll_active = 0;
 
     while (1)
@@ -1097,8 +1099,9 @@ int main(void)
             break;
 
         case STATE_CARD_DETECTED:
-            /* Run anti-collision to get UID */
-            if (RC522_Anticoll(card_uid) == MI_OK) {
+            /* Get the UID, then select the card so that HALT works */
+            if (RC522_Anticoll(card_uid) == MI_OK &&
+                RC522_SelectTag(card_uid) != 0) {
                 state = STATE_AUTHENTICATING;
             } else {
                 state = STATE_IDLE;
@@ -1126,7 +1129,7 @@ int main(void)
                 /* Toggle enroll mode */
                 enroll_active = !enroll_active;
                 if (enroll_active) {
-                    enroll_timeout = HAL_GetTick() + 10000; /* 10 seconds */
+                    enroll_start = HAL_GetTick();  /* open for 10 seconds */
                     Beep_Double();
                     Display_UID(card_uid, "E");  /* E = enroll mode */
                 } else {
@@ -1140,7 +1143,7 @@ int main(void)
             }
 
             /* If in enroll mode, add or remove card */
-            if (enroll_active && HAL_GetTick() < enroll_timeout) {
+            if (enroll_active && HAL_GetTick() - enroll_start < 10000) {
                 if (Find_UID(card_uid) >= 0) {
                     Remove_UID(card_uid);
                     Display_UID(card_uid, "D");  /* D = deleted */
@@ -1202,7 +1205,7 @@ int main(void)
         }
 
         /* Auto-exit enroll mode after timeout */
-        if (enroll_active && HAL_GetTick() >= enroll_timeout) {
+        if (enroll_active && HAL_GetTick() - enroll_start >= 10000) {
             enroll_active = 0;
         }
     }
@@ -1326,6 +1329,8 @@ The access bits say which key may read and which may write each block of the sec
 6. **Test access.** Present an authorized card (green LED, short beep, "ACCESS GRANTED" on OLED). Present an unknown card (red LED, long beep, "ACCESS DENIED" on OLED).
 
 7. **Remove a card.** Enter enroll mode and scan an already-authorized card. It will be removed from the list (red LED, long beep, "D" indicator).
+
+8. **Hold a card still.** Leave an authorized card on the reader for 10 seconds: it is granted once, and again only after you take it away and bring it back. In enroll mode a held card is added once, not added and removed. If it repeats, the card is not selected before HALT. Then switch the power off and on: the list is empty and the first card becomes master again, as the state machine section warns.
 </Steps>
 
 ## Production Notes

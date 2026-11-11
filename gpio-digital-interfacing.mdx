@@ -114,20 +114,20 @@ Since version 2.0, STM32CubeIDE does not include CubeMX. Install both tools.
 **Step A: Install STM32CubeIDE**
 
 <Steps>
-1. Go to [st.com/stm32cubeide](https://www.st.com/en/development-tools/stm32cubeide.html) and click **Get Software**. ST requires a free account to download. Select the installer for your operating system (Windows, macOS, or Linux).
+1. Go to [st.com/stm32cubeide](https://www.st.com/en/development-tools/stm32cubeide.html), click **Get Software** (a free ST account is needed) and choose the installer for your operating system.
 
-2. **Windows:** Run the `.exe` installer. Accept the defaults. When prompted, install the ST-Link USB drivers (check the box).
+2. **Windows:** Run the `.exe` installer with the defaults, and tick the box for the ST-Link USB drivers.
 
-3. **macOS:** Open the `.dmg`, drag STM32CubeIDE to Applications. On first launch, macOS may block it. Go to System Settings > Privacy & Security and click **Open Anyway**.
+3. **macOS:** Drag STM32CubeIDE from the `.dmg` to Applications. If macOS blocks the first launch, click **Open Anyway** in System Settings > Privacy & Security.
 
 4. **Linux (Ubuntu/Debian):** Extract the `.sh` installer and run it:
    ```bash
    chmod +x st-stm32cubeide_*.sh
    sudo ./st-stm32cubeide_*.sh
    ```
-   Accept the license. The installer places the IDE in `/opt/st/stm32cubeide_*` and creates a desktop shortcut. Install the udev rules when prompted (required for ST-Link access without root).
+   Accept the license. The IDE goes to `/opt/st/stm32cubeide_*` with a desktop shortcut. Install the udev rules when asked: they let you use the ST-Link without root.
 
-5. **Verify** by launching STM32CubeIDE. It will ask you to select a workspace folder. Create a folder like `~/STM32Projects` (or any location you prefer).
+5. **Verify** by launching STM32CubeIDE. When it asks for a workspace folder, create one such as `~/STM32Projects`.
 </Steps>
 
 **Step B: Install STM32CubeMX**
@@ -147,13 +147,13 @@ Since version 2.0, STM32CubeIDE does not include CubeMX. Install both tools.
    ```
 
 5. **Launch STM32CubeMX** to verify:
-   - **Windows:** Search for "STM32CubeMX" in the Start menu, or run `STM32CubeMX.exe` from the installation folder.
-   - **macOS:** Open from Applications, or run from Terminal: `open -a STM32CubeMX`.
-   - **Linux:** The installer does not always create a desktop shortcut. Launch from terminal:
+   - **Windows:** from the Start menu.
+   - **macOS:** from Applications, or `open -a STM32CubeMX` in Terminal.
+   - **Linux:** there is not always a desktop shortcut, so launch it from a terminal:
      ```bash
      /usr/local/STMicroelectronics/STM32Cube/STM32CubeMX/STM32CubeMX &
      ```
-   On first run it may download firmware packages for your target MCU family (STM32F1 in our case). This requires an internet connection.
+   On first run it may download the firmware package for the STM32F1 family, so it needs an internet connection.
 </Steps>
 
 ### Creating a New Project
@@ -169,7 +169,7 @@ You set up the project in **CubeMX**, generate the code, then **import** it into
 
 3. You will see the chip pinout view. This is where you assign every pin before generating code. Configure the peripherals as described in the next section.
 
-4. When all pins are set, go to the **Project Manager** tab. Set the project name to `ProximityAlarm`, choose a project location (its own folder, not the CubeIDE workspace folder), and set **Toolchain / IDE** to **STM32CubeIDE**. Click **GENERATE CODE**. If CubeMX asks to download the firmware package (STM32Cube FW_F1), click **Yes**. This is the HAL library for the STM32F1 family, downloaded once.
+4. When all pins are set, go to the **Project Manager** tab. Name the project `ProximityAlarm`, give it its own folder (not the CubeIDE workspace folder), and set **Toolchain / IDE** to **STM32CubeIDE**. Click **GENERATE CODE**. If CubeMX asks to download STM32Cube FW_F1 (the HAL library for the STM32F1, downloaded once), click **Yes**.
 </Steps>
 
 **In STM32CubeIDE:**
@@ -210,9 +210,11 @@ To change a pin later, open the `.ioc` file of your project in STM32CubeMX (File
    - **PB1**: Red LED
    - **PC13**: On-board LED
 
+   Then, in **System Core > GPIO**, click the **PA3** row and set **GPIO output level** to **High**. The relay is active low, and the default level (Low) would switch it on for a moment at every reset.
+
 4. **Configure GPIO input for Echo**: click **PA2** and select GPIO_Input.
 
-5. **Configure the push button with EXTI**: click **PB12** on the chip pinout view and select **GPIO_EXTI12** from the dropdown (the pin turns green). Then go to **System Core > GPIO** in the left panel and click the **GPIO Settings** tab at the bottom. Click the **PB12** row in the list. Set **GPIO Pull-up/Pull-down** to **Pull-up** and verify that GPIO mode shows **External Interrupt Mode with Falling edge trigger detection** (button connects to GND when pressed).
+5. **Configure the push button with EXTI**: click **PB12** on the chip pinout view and select **GPIO_EXTI12** from the dropdown (the pin turns green). Then go to **System Core > GPIO** in the left panel and click the **GPIO Settings** tab at the bottom. Click the **PB12** row in the list. Set **GPIO Pull-up/Pull-down** to **Pull-up** and set GPIO mode to **External Interrupt Mode with Rising/Falling edge trigger detection**. The button connects to GND when pressed, and the debounce code needs to see both the press and the release.
 
 6. **Enable the EXTI interrupt**: go to **System Core > NVIC** (the part of the processor that decides which interrupt runs first) and enable **EXTI line[15:10] interrupt**. Set its priority to 1 (0 is the highest priority, 15 the lowest).
 
@@ -229,12 +231,12 @@ To change a pin later, open the `.ioc` file of your project in STM32CubeMX (File
 | APB1 Prescaler | /2 (36 MHz) |
 | PA1 | GPIO_Output (Trigger) |
 | PA2 | GPIO_Input (Echo) |
-| PA3 | GPIO_Output (Relay) |
+| PA3 | GPIO_Output (Relay), output level High |
 | PA4 | GPIO_Output (Buzzer) |
 | PB0 | GPIO_Output (Green LED) |
 | PB1 | GPIO_Output (Red LED) |
 | PC13 | GPIO_Output (Onboard LED) |
-| PB12 | GPIO_EXTI12, Pull-up, Falling edge |
+| PB12 | GPIO_EXTI12, Pull-up, Rising/Falling edge |
 | NVIC EXTI15_10 | Enabled, Priority 1 |
 | Toolchain / IDE | STM32CubeIDE |
 :::
@@ -305,7 +307,7 @@ A relay coil needs far more current than a pin can give, so a relay module carri
 - An optocoupler (an LED and a light sensor in one package) passes the signal as light, so no wire joins the STM32 to the coil circuit.
 - A flyback diode across the coil absorbs the voltage spike that the coil makes when its current is cut.
 
-The module runs on 5V, but its input works with 3.3V logic.
+The module runs on 5V, and a 3.3V pin still switches it: a low pin lets current flow through the optocoupler LED, and a high pin leaves only $5 - 3.3 = 1.7\,\text{V}$, too little for that LED and the indicator LED in series to conduct. A module with a PNP transistor at its input instead of an optocoupler can stay on at 3.3 V, so test yours first.
 
 ```c title="Relay control"
 // Activate relay (active low)
@@ -317,7 +319,7 @@ HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, GPIO_PIN_SET);
 
 ### Buzzer Tone Generation
 
-A passive buzzer is a small loudspeaker: it makes sound only while its voltage keeps changing. Switching a pin on and off at a fixed rate gives a square wave, and the rate is the pitch. For an alarm, 2 kHz is a good start. The final project changes the frequency to show distance.
+A passive buzzer is a small loudspeaker: it makes sound only while its voltage keeps changing. Switching a pin on and off at a fixed rate gives a square wave, and the rate is the pitch. For an alarm, 2 kHz is a good start. The final project changes the frequency to show distance. A pin can drive a small piezo buzzer directly; a magnetic buzzer is a coil that draws 30 mA or more and needs a transistor.
 
 ```c title="Simple buzzer tone"
 void Buzzer_Beep(uint32_t frequency_hz, uint32_t duration_ms) {
@@ -372,18 +374,22 @@ The project below uses the internal pull-up and software debouncing, and needs n
 
 ### Software Debouncing
 
-Record the time of the last accepted press and ignore every edge that arrives within 50 ms of it. That window is longer than any bounce and shorter than any two real presses.
+The contacts bounce when they close and again when they open. The release can come a second after the press, so "ignore 50 ms after a press" lets the release bounce through as a second press: the alarm arms and disarms in one push.
+
+So record the time of every edge, press or release (PB12 interrupts on both), and accept a press only when the pin is low and no edge came in the 50 ms before. 50 ms is longer than any bounce and shorter than the gap between two real presses.
 
 ```c title="Software debounce in interrupt callback"
-volatile uint32_t last_button_tick = 0;
+volatile uint32_t last_edge_tick = 0;
 volatile uint8_t alarm_armed = 1;
 
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
     if (GPIO_Pin == GPIO_PIN_12) {
         uint32_t now = HAL_GetTick();
-        if (now - last_button_tick > 50) {
+        uint32_t quiet_ms = now - last_edge_tick;  /* time since the last edge */
+        last_edge_tick = now;                      /* every edge restarts the wait */
+        /* A press: the pin is low now, and it was still for 50 ms before */
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_12) == GPIO_PIN_RESET && quiet_ms > 50) {
             alarm_armed = !alarm_armed;
-            last_button_tick = now;
         }
     }
 }
@@ -396,9 +402,9 @@ void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
 
 Polling reads the pin again and again in the main loop. This alarm spends up to 50 ms inside one buzzer beep, so a short press in that time is lost. An interrupt is a doorbell: you do not walk to the door every minute, the bell calls you.
 
-The EXTI (external interrupt) controller joins each GPIO pin to an interrupt line. On a falling edge at PB12 (button pressed, pin pulled to GND), the processor stops the main loop, runs a short function, and returns.
+The EXTI (external interrupt) controller joins each GPIO pin to an interrupt line. On each edge at PB12 (falling when the button pulls the pin to GND, rising when it is let go), the processor stops the main loop, runs a short function, and returns.
 
-CubeMX already set PB12 as EXTI12 with a falling-edge trigger. The generated code in `stm32f1xx_it.c` calls `HAL_GPIO_EXTI_IRQHandler()`, which clears the interrupt flag and calls `HAL_GPIO_EXTI_Callback()`. You write that callback (shown above) in `main.c`.
+CubeMX already set PB12 as EXTI12 with a trigger on both edges. The generated code in `stm32f1xx_it.c` calls `HAL_GPIO_EXTI_IRQHandler()`, which clears the interrupt flag and calls `HAL_GPIO_EXTI_Callback()`. You write that callback (shown above) in `main.c`.
 
 **Priority.** A priority is a number from 0 to 15, and 0 is the highest. In a CubeMX project for the F1, SysTick, the 1 ms timer that drives `HAL_GetTick()` and `HAL_Delay()`, runs at the lowest priority (15). The button has priority 1, so while the callback runs, the 1 ms count stands still. That is safe here because the callback only reads `HAL_GetTick()` and never waits for it to change.
 
@@ -463,7 +469,7 @@ float HCSR04_ReadDistance_cm(void) {
     uint32_t echo_start = DWT->CYCCNT;
     while (HAL_GPIO_ReadPin(GPIOA, GPIO_PIN_2) == GPIO_PIN_SET) {
         if ((DWT->CYCCNT - echo_start) > (SystemCoreClock / 50))
-            return -1.0f;  // Timeout (~20ms, max range)
+            return -1.0f;  // Timeout after 20 ms: about 3.4 m, farther reads -1
     }
     uint32_t echo_end = DWT->CYCCNT;
 
@@ -545,7 +551,7 @@ The following `main.c` is the complete application. Paste it into the generated 
 #include "main.h"
 
 /* USER CODE BEGIN PV */
-volatile uint32_t last_button_tick = 0;
+volatile uint32_t last_edge_tick = 0;
 volatile uint8_t alarm_armed = 1;
 
 #define THRESHOLD_CM       20.0f
@@ -654,9 +660,10 @@ void UpdateAlarmOutputs(float distance_cm) {
 void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
     if (GPIO_Pin == GPIO_PIN_12) {
         uint32_t now = HAL_GetTick();
-        if (now - last_button_tick > 50) {
+        uint32_t quiet_ms = now - last_edge_tick;
+        last_edge_tick = now;
+        if (HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_12) == GPIO_PIN_RESET && quiet_ms > 50) {
             alarm_armed = !alarm_armed;
-            last_button_tick = now;
         }
     }
 }
@@ -700,10 +707,19 @@ int main(void) {
 
 3. **UpdateAlarmOutputs** compares the distance with 20 cm and sets every output. When the alarm is disarmed, all outputs are off and the on-board LED blinks.
 
-4. **HAL_GPIO_EXTI_Callback** runs on the falling edge of PB12 (button press). It ignores edges within 50 ms of the last accepted press, then changes `alarm_armed`. The word `volatile` on that variable tells the compiler that an interrupt can change it at any moment.
+4. **HAL_GPIO_EXTI_Callback** runs on every edge of PB12. It changes `alarm_armed` only when the pin is low and the 50 ms before were free of edges. The word `volatile` on that variable tells the compiler that an interrupt can change it at any moment.
 
 5. **The main loop** reads the sensor every 100 ms. The HC-SR04 needs at least 60 ms between measurements, so that old echoes have died away.
 </Steps>
+
+### Check it
+
+- **Button.** The on-board LED is steady when armed and blinks when disarmed. Press 20 times, short and long: each press changes the state once. If a long press sometimes changes it twice, PB12 is on falling edge only.
+- **Distance.** Stand a book on a tape measure in front of the sensor. In a debug session, put a breakpoint on `UpdateAlarmOutputs(distance);` and read `distance` in the Variables view: at 50.0 cm it should read 49 to 51. Move the book in slowly: the red LED and the relay switch at 20 cm, within about 1 cm.
+- **Sensor fault.** `distance` always -1, and both LEDs dark while armed: no echo reaches PA2. Check the divider and the sensor's 5V.
+- **Supply.** If the 5V rail falls below about 4.75 V when the relay clicks on, give the relay its own supply.
+
+On a real site, an object that stays near 20 cm gives readings a few millimetres apart, and the relay switches every 100 ms. Use two thresholds: on below 20 cm, off above 22 cm. And -1 means the sensor failed, not that nothing is near: a guard alarm should show it as a fault.
 
 ## Production Notes
 

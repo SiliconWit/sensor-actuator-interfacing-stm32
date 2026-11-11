@@ -510,6 +510,8 @@ CubeMX writes empty functions for `USER_initialize`, `USER_read`, `USER_write`, 
 
 With the card layer in place, FatFS gives the same kind of file functions as a PC: mount the card, open a file, write, close. FatFS collects written data in RAM first, and `f_sync()` forces it onto the card. Without it, a power failure loses the readings since the last sync.
 
+Two choices here protect the data. The card is mounted at the slow speed, because mounting runs `USER_initialize`. And the log is opened so that a restart adds to it: a logger that erases its file at every reset loses the record of exactly the power failure you want to see. After a restart the Index column starts again at 0, which marks the restart in the file.
+
 ```c title="main.c"
 #include "fatfs.h"
 
@@ -519,16 +521,22 @@ FRESULT fres;
 char line_buf[64];
 
 uint8_t sd_mount(void) {
+    spi_set_slow();             /* the card starts at 400 kHz or less */
+    fres = f_mount(&fs, "", 1); /* 1 = mount now: runs USER_initialize */
     spi_set_fast();
-    fres = f_mount(&fs, "", 1); /* 1 = mount now */
     return (fres == FR_OK) ? 1 : 0;
 }
 
 uint8_t sd_open_log(void) {
-    fres = f_open(&logfile, "LOG.CSV", FA_WRITE | FA_CREATE_ALWAYS);
+    fres = f_open(&logfile, "LOG.CSV", FA_WRITE | FA_OPEN_ALWAYS);
     if (fres != FR_OK) return 0;
-    /* Write CSV header */
-    f_puts("Index,Time_ms,ADC_Raw,Voltage_V\n", &logfile);
+    if (f_size(&logfile) == 0) {
+        /* New file: write the CSV header */
+        f_puts("Index,Time_ms,ADC_Raw,Voltage_V\n", &logfile);
+    } else {
+        /* Old file: keep its data and add at the end */
+        f_lseek(&logfile, f_size(&logfile));
+    }
     f_sync(&logfile);
     return 1;
 }
@@ -627,9 +635,13 @@ void show_live_view(uint16_t adc_val) {
 void show_stats_view(void) {
     uint16_t white = tft_color(255, 255, 255);
     uint16_t black = tft_color(0, 0, 0);
+    /* FatFS may refuse to open a file a second time while it is open
+       for writing, so close the log, read it, and open it again */
+    if (sd_ready) sd_close_log();
     log_stats_t stats = sd_read_stats();
-    tft_fill_screen(black);
+    if (sd_ready) sd_ready = sd_open_log();
     spi_set_display();
+    tft_fill_screen(black);
     tft_draw_string(4, 4, "FILE STATS", tft_color(255, 255, 0), black);
 
     char buf[20];
@@ -731,7 +743,9 @@ Test one device at a time. On a shared bus, a fault in one device looks like a f
 
 3. **Use both devices.** Enable all code. The display must show no stray pixels while the card is written, and the file must be correct. The LED shows each write to the card.
 
-4. **Test the button.** Press it to see the statistics, and check that they are reasonable. Press again and the chart continues.
+4. **Test the button.** Press it to see the statistics. Press again and the chart continues.
+
+5. **Check the file against the screen.** Log for a minute while you turn the potentiometer from end to end, then open `LOG.CSV` in a spreadsheet. The number of data rows equals N on the screen; MIN, MAX and AVERAGE of the ADC_Raw column equal the screen values (the screen shows them as volts, raw × 3.3 / 4095). MIN should be near 0 and MAX near 4095. Subtract each Time_ms from the next: the steps should be 100. Steps of 110 to 200 ms mean the card paused during a write, which some cards do; the readings are still right, but they were taken late.
 </Steps>
 
 ## Production Notes

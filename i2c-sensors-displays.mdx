@@ -142,7 +142,7 @@ A pin on each chip sets part of its address, so that two chips of one type can s
 <Steps>
 1. In the Pinout view, enable I2C1. CubeMX assigns PB6 (SCL) and PB7 (SDA) by default. If you need remapped pins (PB8/PB9), enable the AFIO remap in the System Core section.
 
-2. In the I2C1 Parameter Settings, set I2C Speed Mode to "Fast Mode" and I2C Clock Speed to **400000** (400 kHz). Leave the duty cycle at 2.
+2. In the I2C1 Parameter Settings, set I2C Speed Mode to "Fast Mode" and I2C Clock Speed to **400000** (400 kHz). Leave the duty cycle at 2 (the clock is low twice as long as it is high, which gives the pull-ups time to lift the line).
 
 3. Set PB10 as GPIO_Input with internal pull-up (button).
 
@@ -782,7 +782,9 @@ HAL_StatusTypeDef EEPROM_ReadBytes(I2C_HandleTypeDef *hi2c,
 <InArticleAd />
 
 
-The main program uses the three drivers. Every 2 seconds it reads the sensor, updates the screen and adds an entry to the log. The first 4 bytes of the EEPROM hold the position of the next entry and the number of entries, so the log continues after a restart.
+The main program uses the three drivers. Every 2 seconds it reads the sensor, updates the screen and adds an entry to the log. The first 4 bytes of the EEPROM hold the position of the next entry and the number of entries, so the log continues after a restart. Rewriting those 4 bytes every 2 seconds wears out their EEPROM page after about 23 days of running; that is acceptable on the bench, and the Production Notes give the cure for a station that runs for months.
+
+The program reads and logs only when `BME280_Init()` succeeded. Many modules sold as BME280 carry a BMP280 (chip ID 0x58). Without that check, the program would read it with empty calibration constants and fill the log with nonsense.
 
 ```c title="main.c"
 /* USER CODE BEGIN Includes */
@@ -819,6 +821,7 @@ static BME280_Data sensor_data;
 
 /* State */
 static uint8_t display_mode = MODE_LIVE;
+static uint8_t bme_ok = 0;  /* 1 only after BME280_Init() succeeded */
 static uint16_t log_write_idx = 0;
 static uint16_t log_count = 0;
 static uint8_t history_page = 0;
@@ -843,6 +846,7 @@ static void uart_print(const char *msg);
 static void log_reading(BME280_Data *data);
 static void load_log_header(void);
 static void save_log_header(void);
+static void fmt1(char *out, size_t n, float v);
 static void update_minmax(BME280_Data *data);
 static void display_live(BME280_Data *data);
 static void display_history(void);
@@ -912,6 +916,14 @@ static void log_reading(BME280_Data *data)
     save_log_header();
 }
 
+/* Write v with one decimal and its sign, so -0.5 shows as -0.5 */
+static void fmt1(char *out, size_t n, float v)
+{
+    int t = (int)(v * 10.0f + (v < 0 ? -0.5f : 0.5f));  /* tenths, rounded */
+    int a = (t < 0) ? -t : t;
+    snprintf(out, n, "%s%d.%d", (t < 0) ? "-" : "", a / 10, a % 10);
+}
+
 static void update_minmax(BME280_Data *data)
 {
     if (data->temperature < temp_min) temp_min = data->temperature;
@@ -925,15 +937,14 @@ static void update_minmax(BME280_Data *data)
 static void display_live(BME280_Data *data)
 {
     char line[22];  /* 128px / 6px per char = ~21 chars at size 1 */
+    char num[8];
     int frac;
 
     SSD1306_Clear(&oled);
     SSD1306_WriteString(&oled, 0, 0, "WEATHER STATION", 1);
 
-    frac = ((int)(data->temperature * 10)) % 10;
-    if (frac < 0) frac = -frac;
-    snprintf(line, sizeof(line), "TEMP: %d.%d C",
-             (int)data->temperature, frac);
+    fmt1(num, sizeof(num), data->temperature);  /* can be below zero */
+    snprintf(line, sizeof(line), "TEMP: %s C", num);
     SSD1306_WriteString(&oled, 0, 16, line, 1);
 
     frac = ((int)(data->humidity * 10)) % 10;
@@ -983,10 +994,11 @@ static void display_history(void)
 
         int16_t temp_i = (int16_t)(entry[0] | (entry[1] << 8));
         uint16_t hum_i = (uint16_t)(entry[4] | (entry[5] << 8));
+        char num[8];
+        fmt1(num, sizeof(num), temp_i / 100.0f);
 
-        snprintf(line, sizeof(line), "%d: %d.%dC %d.%d%%",
-                 start + i + 1,
-                 temp_i / 100, (temp_i % 100) / 10,
+        snprintf(line, sizeof(line), "%d: %sC %d.%d%%",
+                 start + i + 1, num,
                  hum_i / 10, hum_i % 10);
         SSD1306_WriteString(&oled, 0, 12 + i * 12, line, 1);
     }
@@ -1002,17 +1014,14 @@ static void display_history(void)
 static void display_minmax(void)
 {
     char line[22];
+    char na[8], nb[8];
     int frac_a, frac_b;
     SSD1306_Clear(&oled);
     SSD1306_WriteString(&oled, 0, 0, "MIN / MAX", 1);
 
-    frac_a = ((int)(temp_min * 10)) % 10;
-    if (frac_a < 0) frac_a = -frac_a;
-    frac_b = ((int)(temp_max * 10)) % 10;
-    if (frac_b < 0) frac_b = -frac_b;
-    snprintf(line, sizeof(line), "T: %d.%d / %d.%d C",
-             (int)temp_min, frac_a,
-             (int)temp_max, frac_b);
+    fmt1(na, sizeof(na), temp_min);
+    fmt1(nb, sizeof(nb), temp_max);
+    snprintf(line, sizeof(line), "T: %s / %s C", na, nb);
     SSD1306_WriteString(&oled, 0, 16, line, 1);
 
     frac_a = ((int)(hum_min * 10)) % 10;
@@ -1074,10 +1083,11 @@ i2c_scan(&hi2c1);
 if (BME280_Init(&bme280, &hi2c1) != HAL_OK)
 {
     uart_print("ERROR: BME280 init failed\r\n");
-    /* Continue anyway; display will show zeros */
+    /* Continue without the sensor: nothing is read or logged */
 }
 else
 {
+    bme_ok = 1;
     uart_print("BME280 initialized (chip ID 0x60)\r\n");
 }
 
@@ -1120,7 +1130,7 @@ while (1)
     {
         last_read_tick = now;
 
-        if (BME280_Read(&bme280, &sensor_data) == HAL_OK)
+        if (bme_ok && BME280_Read(&bme280, &sensor_data) == HAL_OK)
         {
             update_minmax(&sensor_data);
             log_reading(&sensor_data);
@@ -1209,7 +1219,7 @@ while (1)
 <Steps>
 1. **Run the I2C scanner first.** Flash the project, open a serial terminal at 115200 baud, and verify that all three devices (0x3C, 0x50, 0x76) appear. If a device is missing, check its wiring and power before proceeding.
 
-2. **Check the BME280 readings.** Compare the temperature with a thermometer you trust. The BME280 warms itself by about 1 to 2 degrees Celsius when it measures without pause. This is normal. Pressure at sea level is about 1013 hPa and falls by about 12 hPa for every 100 m of height.
+2. **Check the BME280 readings against references.** Compare the temperature with a thermometer you trust; a reading 1 to 2 degrees Celsius high is common (see self-heating in the Production Notes). For pressure, find the sea-level pressure (QNH) that the nearest airport or weather service reports now, and your height above the sea. Pressure falls by about 12 hPa for every 100 m, so at 1013 hPa QNH and 300 m the station should read about 977 hPa, within the sensor's ±1 hPa. For humidity, seal the sensor for a few hours in a jar with a dish of damp table salt: the air over it holds 75 % relative humidity, and the BME280 should read 72 to 78 %.
 
 3. **Test the OLED display.** The title screen shows for 1.5 seconds, then the readings update every 2 seconds. If the screen shows random dots, check the address (some modules use 0x3D, not 0x3C).
 
@@ -1229,7 +1239,7 @@ while (1)
 
 **5V devices.** The BME280 and SSD1306 are 3.3V parts. Some AT24C256 modules run at 5V. For those, put a level shifter that works in both directions (such as the BSS138 MOSFET circuit) between the STM32 and the module. PB6 and PB7 are 5V tolerant on the F103, but a product should not depend on that.
 
-**BME280 self-heating.** This lesson uses normal mode, in which the sensor measures without pause and warms itself by 1 to 2 degrees Celsius. For an accurate temperature, use forced mode: set the mode bits in ctrl_meas to 01, the sensor takes one measurement and sleeps again.
+**BME280 self-heating.** This lesson uses normal mode: the sensor measures once a second (the 1000 ms standby in `config`) with 16 times pressure oversampling. Those measurements, and the heat of the board and its regulator close by, make the temperature read high. For an accurate temperature, use forced mode: set the mode bits in ctrl_meas to 01, and the sensor takes one measurement and sleeps again. Bosch recommends forced mode, one reading a minute and oversampling x1 for weather monitoring. Mount the sensor away from the board.
 
 **EEPROM wear.** Each page of the AT24C256 is rated for 1,000,000 writes.
 
