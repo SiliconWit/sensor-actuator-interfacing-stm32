@@ -1245,7 +1245,7 @@ The ten lessons of this course, from one pin to a complete system:
 | 10 | Capstone: Multi-Sensor Data Logger | Bus sharing, timing architecture, state machine UI, system integration |
 
 :::tip[Instrument it]
-A logger that writes only to an SD card keeps its data in one place, and nobody sees a fault until someone reads the card. The same firmware can also [send its readings to a server](/education/iot-systems/) over Wi-Fi or a cellular modem, in batches, so that siliconwit.io [keeps the history, draws the charts and sends an alert](https://siliconwit.io) when a value passes a limit. The relay and the buzzer stay under the control of the firmware. The remote platform is for oversight, alerts and records.
+A logger that writes only to an SD card keeps its data in one place, and nobody sees a fault until someone reads the card. The same firmware can also [send its readings to a server](/education/iot-systems/) over Wi-Fi or a cellular modem, in batches: a broker you run, or [siliconwit.io](https://siliconwit.io), our monitoring service, keeps the history, draws the charts and sends an alert when a value passes a limit; it works with any MQTT client. The relay and the buzzer stay under the control of the firmware. The remote platform is for oversight, alerts and records.
 :::
 
 ## Where to Go Next

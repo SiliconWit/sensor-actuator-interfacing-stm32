@@ -988,7 +988,7 @@ If you swap the two wires of one coil, the motor turns the other way. If you con
 </Steps>
 
 :::tip[Instrument it]
-A stepper runs open loop: when it skips a step, the position is wrong and nothing shows it. An encoder on the motor shaft or the carriage (the closed-loop upgrade in the production notes below) gives the true position. The difference between the commanded step count and the measured position is the number of missed steps, an early sign of overload or a stall. The firmware must react at once, by stopping or lowering the speed. It can also [report the position error and stall events](/education/iot-systems/), so that siliconwit.io [keeps the record and raises an alarm](https://siliconwit.io) when an axis starts to lose steps.
+A stepper runs open loop: when it skips a step, the position is wrong and nothing shows it. An encoder on the motor shaft or the carriage (the closed-loop upgrade in the production notes below) gives the true position. The difference between the commanded step count and the measured position is the number of missed steps, an early sign of overload or a stall. The firmware must react at once, by stopping or lowering the speed. It can also [report the position error and stall events](/education/iot-systems/) to a broker you run, or to [siliconwit.io](https://siliconwit.io), our monitoring service, which keeps the record and raises an alarm when an axis starts to lose steps; it works with any MQTT client.
 :::
 
 ## Production Notes
