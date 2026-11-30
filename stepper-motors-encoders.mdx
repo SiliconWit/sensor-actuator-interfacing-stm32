@@ -1008,6 +1008,255 @@ A stepper runs open loop: when it skips a step, the position is wrong and nothin
 
 **Closed-loop upgrade.** This lesson uses open-loop control: nothing measures where the motor really is. Where a missed step is not acceptable, add a linear encoder to the carriage and compare its count with the commanded step count. If they differ, the firmware can stop with a fault or correct the position.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems move real machine axes: a lead screw stage, the current limit of the A4988, an encoder on a conveyor motor, a stepper that loses steps, and a move too short to reach cruise speed. Unless a problem says otherwise, the motor has 200 full steps a turn, the driver uses 1/8 microstepping (1600 steps a turn), and the step timer counts at 1 MHz.
+
+### Problem 1: A lead screw positioning stage
+
+The stage of this lesson drives a T8 lead screw: the nut moves 8 mm for each turn. A move of 120 mm runs with the lesson's profile: start speed 100 steps/s, cruise 800 steps/s, acceleration 2000 steps/s². The timer interrupt toggles STEP, so it fires twice a step.
+
+```text
+ motor ═══╪══════════════════════╪═══
+          │  T8 screw, 8 mm/turn │
+          └──[ nut + carriage ]──┘
+              move 120 mm
+```
+
+**Given:**
+- Lead: 8 mm a turn; 1600 microsteps a turn
+- Move: 120 mm
+- Start 100 steps/s, cruise 800 steps/s, acceleration 2000 steps/s²
+- Timer: 1 MHz, two interrupts a step
+
+**Find:** the carriage travel for one microstep, the steps for the move, the steps and time of one ramp, the total move time, the timer reload at cruise speed, and the carriage speed at cruise.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Travel for one microstep.**
+
+   $$\frac{8\ \text{mm}}{1600} = 5\ \mu\text{m}$$ ✅
+
+2. **Steps for 120 mm.**
+
+   $$\frac{120}{0.005} = 24{,}000\ \text{steps}$$ ✅
+
+3. **One ramp.**
+
+   $$s = \frac{800^2 - 100^2}{2 \times 2000} = 157.5\ \text{steps}, \qquad t = \frac{800 - 100}{2000} = 0.35\ \text{s}$$ ✅
+
+4. **Total time.** Two ramps and a cruise of $24{,}000 - 315 = 23{,}685$ steps:
+
+   $$t = 2 \times 0.35 + \frac{23{,}685}{800} = 0.70 + 29.61 = 30.3\ \text{s}$$ ✅
+
+5. **Timer reload at cruise.** A step lasts $1{,}000{,}000 / 800 = 1250$ ticks; the interrupt fires every half step: 625 ticks. ✅
+
+6. **Carriage speed.**
+
+   $$800 \times 5\ \mu\text{m} = 4.0\ \text{mm/s}$$ ✅
+
+7. **Answer and check.** <span data-check="5" data-unit="µm" data-label="Travel for one microstep" /> <span data-check="24000" data-tol="0" data-label="Steps for the move" /> <span data-check="157.5" data-unit="steps" data-tol="0.5" data-label="Steps in one ramp" /> <span data-check="0.35" data-unit="s" data-label="Time of one ramp" /> <span data-check="30.3" data-unit="s" data-label="Total move time" /> <span data-check="625" data-tol="0" data-label="Timer reload at cruise" /> <span data-check="4.0" data-unit="mm/s" data-label="Carriage speed" /> At this speed the ramps are only 2 percent of the move. 4 mm/s is slow for a 120 mm axis; full steps at the same step rate would give 32 mm/s, but with 40 µm steps. The 5 µm step is finer than the backlash of a plain T8 nut, often 0.1 mm, so the real repeatability is set by the nut, not the driver. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Setting the A4988 current limit
+
+A NEMA 17 on a packaging machine is rated 1.5 A per coil, with a coil resistance of 1.8 Ω. The A4988 module in the parts bin has sense resistors marked R050. A technician sets $V_{ref}$ with the usual rule for R100 boards, $V_{ref} = 0.8 \times I_{max}$.
+
+```text
+ trimmer wiper ── Vref ──► A4988 limit
+                  │
+                 GND
+ Imax = Vref / (8 x Rsense)
+```
+
+**Given:**
+- Motor: 1.5 A per coil, 1.8 Ω per coil
+- Sense resistors: R050 = 0.05 Ω
+- $V_{ref} = I_{max} \times 8 \times R_{sense}$
+
+**Find:** the correct $V_{ref}$, the $V_{ref}$ the technician sets, the current that this wrong setting allows, and the coil heat at standstill in full step (both coils at the rated current).
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Correct setting.**
+
+   $$V_{ref} = 1.5 \times 8 \times 0.05 = 0.60\ \text{V}$$ ✅
+
+2. **The technician's setting.**
+
+   $$V_{ref} = 0.8 \times 1.5 = 1.20\ \text{V}$$ ✅
+
+3. **Current it allows.**
+
+   $$I = \frac{1.20}{8 \times 0.05} = 3.0\ \text{A}$$ ✅
+
+4. **Heat at standstill.**
+
+   $$P = 2 \times 1.5^2 \times 1.8 = 8.1\ \text{W}$$ ✅
+
+5. **Answer and check.** <span data-check="0.60" data-unit="V" data-label="Correct Vref" /> <span data-check="1.20" data-unit="V" data-label="Vref set by the rule" /> <span data-check="3.0" data-unit="A" data-label="Current it allows" /> <span data-check="8.1" data-unit="W" data-label="Heat at standstill" /> The wrong setting asks for twice the rated current, more than the 2 A an A4988 can give even with a heat sink: the driver shuts down, or the motor runs very hot. Even at the right setting the motor makes 8.1 W while it holds still, so a machine that holds an axis for hours should lower the current at rest. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: An encoder on a conveyor motor
+
+An optical encoder with 600 pulses a turn is on a conveyor motor that turns at 1500 rpm. TIM3 counts it in encoder mode on both edges of A and B (4 counts a pulse). The counter is 16 bits. The firmware measures speed by reading the counter every 10 ms.
+
+```text
+ A  ────┐   ┌───┐   ┌───
+        └───┘   └───┘
+ B  ──────┐   ┌───┐   ┌─
+          └───┘   └───┘
+ 4 counts per pulse
+```
+
+**Given:**
+- Encoder: 600 pulses a turn; 4x counting
+- Motor: 1500 rpm
+- Counter: 16 bits; reading every 10 ms
+
+**Find:** the counts a turn, the count rate, the time to pass through all 65,536 counts, the longest safe time between reads, and the speed for one count in a 10 ms window.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Counts a turn.**
+
+   $$600 \times 4 = 2400$$ ✅
+
+2. **Count rate.**
+
+   $$2400 \times \frac{1500}{60} = 60{,}000\ \text{counts/s}$$ ✅
+
+3. **Full range of the counter.**
+
+   $$\frac{65{,}536}{60{,}000} = 1.09\ \text{s}$$ ✅
+
+4. **Longest safe read interval.** Signed 16-bit subtraction tells direction only if the change is under half the range, 32,768 counts:
+
+   $$\frac{32{,}768}{60{,}000} = 0.546\ \text{s}$$ ✅
+
+5. **Speed for one count in 10 ms.**
+
+   $$\frac{1}{2400}\ \text{turn in } 0.01\ \text{s} = 0.0417\ \text{turn/s} = 2.5\ \text{rpm}$$ ✅
+
+6. **Answer and check.** <span data-check="2400" data-tol="0" data-label="Counts a turn" /> <span data-check="60000" data-unit="counts/s" data-label="Count rate" /> <span data-check="1.09" data-unit="s" data-label="Full range time" /> <span data-check="0.546" data-unit="s" data-label="Longest safe read interval" /> <span data-check="2.5" data-unit="rpm" data-label="Speed for one count" /> At 1500 rpm one 10 ms window holds 600 counts, so the speed is known to 0.17 percent. The speed in code:
+
+   ```c
+   int16_t d = (int16_t)(TIM3->CNT - last);   /* signed: handles the wrap */
+   last = TIM3->CNT;
+   float rpm = d * 60.0f / (2400 * 0.01f);    /* counts in 10 ms to rpm */
+   ```
+   ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: Finding lost steps with an encoder
+
+A stepper drives a dosing pump. Steppers lose steps silently, so a 100-pulse encoder (400 counts a turn) is fitted on the motor shaft. After a move of 16,000 microsteps the encoder has counted 3968.
+
+```text
+ STM32 ─► A4988 ─► stepper ─► pump
+            ▲                  │
+            └── encoder ◄──────┘
+               400 counts/turn
+```
+
+**Given:**
+- 1600 microsteps a turn
+- Encoder: 400 counts a turn
+- Move: 16,000 microsteps; counted: 3968
+
+**Find:** the microsteps per count, the counts expected, the microsteps lost, and the full steps lost.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Microsteps per count.**
+
+   $$\frac{1600}{400} = 4$$ ✅
+
+2. **Counts expected.**
+
+   $$\frac{16{,}000}{4} = 4000$$ ✅
+
+3. **Microsteps lost.**
+
+   $$(4000 - 3968) \times 4 = 128$$ ✅
+
+4. **Full steps lost.**
+
+   $$\frac{128}{8} = 16$$ ✅
+
+5. **Answer and check.** <span data-check="4" data-tol="0" data-label="Microsteps per count" /> <span data-check="4000" data-tol="0" data-label="Counts expected" /> <span data-check="128" data-tol="0" data-label="Microsteps lost" /> <span data-check="16" data-tol="0" data-label="Full steps lost" /> A stepper that stalls slips by whole full steps in groups of four, one electrical cycle, and 16 is four such groups. The pump delivered 0.8 percent less than planned. Compare the two counts after every move and allow one count (4 microsteps) of error; a larger difference should stop the dose and raise an alarm, then repeat the move or home again. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: A move too short to reach cruise speed
+
+The stage of Problem 1 makes a short move of 200 steps with the same profile. Two ramps of 157.5 steps do not fit, so the code accelerates for half the move and decelerates for the other half.
+
+```text
+ speed
+  800 ┤┄┄┄┄┄┄┄┄┄┄┄┄ cruise, not reached
+      │     ╱╲
+      │   ╱    ╲
+  100 ┤ ╱        ╲
+      └──────────────► time
+```
+
+**Given:**
+- Move: 200 steps
+- Start 100 steps/s, cruise 800 steps/s, acceleration 2000 steps/s²
+
+**Find:** the steps in each half, the top speed reached, the time of each half, and the time of the whole move.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Each half.** 100 steps. ✅
+
+2. **Top speed.** From $v^2 = v_0^2 + 2as$:
+
+   $$v = \sqrt{100^2 + 2 \times 2000 \times 100} = 640\ \text{steps/s}$$ ✅
+
+3. **Time of each half.**
+
+   $$t = \frac{640 - 100}{2000} = 0.270\ \text{s}$$ ✅
+
+4. **Whole move.**
+
+   $$2 \times 0.270 = 0.540\ \text{s}$$ ✅
+
+5. **Answer and check.** <span data-check="100" data-unit="steps" data-tol="0" data-label="Steps in each half" /> <span data-check="640" data-unit="steps/s" data-label="Top speed" /> <span data-check="0.270" data-unit="s" data-label="Time of each half" /> <span data-check="0.540" data-unit="s" data-label="Whole move" /> 640 is below the cruise speed of 800, as it must be for a triangular profile. At constant speed the same 200 steps would take 0.25 s, so for short moves the acceleration, not the top speed, sets the time. Raise the acceleration only after a test under the real load shows no lost steps. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
