@@ -1251,6 +1251,257 @@ For a product, log less often (one entry a minute gives the header page about 2 
 
 **Bus recovery.** If the STM32 resets mid-transfer, a slave can be left holding SDA low, and the master cannot make a start. The cure is 9 SCL pulses by hand, so the slave finishes its byte and lets go. The HAL does not do this. For firmware that must not hang, write a function that sets PB6 as a GPIO output, sends 9 pulses, and sets it back to I2C.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems are I2C buses on monitoring devices: pull-ups for a sensor on a cable, the time a sensor read and a display refresh take, an INA226 power monitor on a 12 V line, the life of an EEPROM log, and the BME280 temperature formula worked by hand. The bus runs at 400 kHz from 3.3 V unless a problem says otherwise.
+
+### Problem 1: Pull-ups for a sensor on a cable
+
+A BME280 sits in a machine enclosure, 1 m of cable from the Blue Pill. With the cable the bus capacitance is about 120 pF. At 400 kHz the I2C standard allows a rise time of 300 ns, measured from 30 to 70 percent of the supply. A chip may sink at most 3 mA while it pulls a line down to 0.4 V. The display module on the same bus has its own 10 kΩ pull-ups, and so does the sensor module.
+
+```text
+  3.3 V ──[Rp]──┬── SDA, 1 m of cable
+                │
+            ════╪════  bus capacitance
+                │      about 120 pF
+               GND
+```
+
+**Given:**
+- Bus capacitance: 120 pF; supply 3.3 V
+- Rise time limit at 400 kHz: 300 ns, 30 to 70 percent, $t_r = 0.847\,R_p C$
+- Sink limit: 3 mA at 0.4 V
+- Two module pull-ups of 10 kΩ on each line, besides yours
+
+**Find:** the largest pull-up for the rise time, the smallest for the sink current, the rise time with your 2.2 kΩ alone, the total pull-up with both modules fitted, and the sink current with that total.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Rise time of an RC.** From 30 to 70 percent takes $RC \ln(0.7/0.3) = 0.847\,RC$. ✅
+
+2. **Largest pull-up.**
+
+   $$R_{max} = \frac{300 \times 10^{-9}}{0.847 \times 120 \times 10^{-12}} = 2951\ \Omega$$ ✅
+
+3. **Smallest pull-up.**
+
+   $$R_{min} = \frac{3.3 - 0.4}{0.003} = 967\ \Omega$$ ✅
+
+4. **Rise time with 2.2 kΩ.**
+
+   $$t_r = 0.847 \times 2200 \times 120 \times 10^{-12} = 224\ \text{ns}$$ ✅
+
+5. **With both modules.** Three resistors in parallel:
+
+   $$R = \frac{1}{\frac{1}{2200} + \frac{2}{10{,}000}} = 1528\ \Omega, \qquad I = \frac{2.9}{1528} = 1.90\ \text{mA}$$ ✅
+
+6. **Answer and check.** <span data-check="2951" data-unit="Ω" data-label="Largest pull-up" /> <span data-check="967" data-unit="Ω" data-label="Smallest pull-up" /> <span data-check="224" data-unit="ns" data-label="Rise time with 2.2 kΩ" /> <span data-check="1528" data-unit="Ω" data-label="Total pull-up" /> <span data-check="1.90" data-unit="mA" data-label="Sink current" /> 2.2 kΩ sits inside the window of 967 to 2951 Ω, with 25 percent margin on the rise time. The module pull-ups lower the total to 1.53 kΩ, which is still above 967 Ω and still safe. A 4.7 kΩ pull-up would give 478 ns, too slow for 400 kHz on this cable, though fine at 100 kHz. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: The time a read and a screen refresh take
+
+The weather station reads the 8 data bytes of the BME280 with `HAL_I2C_Mem_Read()` and refreshes the whole 128x64 OLED, which is 1024 bytes, with one `HAL_I2C_Master_Transmit()`. Every byte on the bus, address or data, takes 9 clocks: 8 bits and an ACK. A start, a repeated start or a stop each take about one clock.
+
+```text
+ ┌─┬────────┬──────┬──┬────────┬───────┬─┐
+ │S│addr + W│reg F7│Sr│addr + R│8 bytes│P│
+ └─┴────────┴──────┴──┴────────┴───────┴─┘
+```
+
+**Given:**
+- Clock: 400 kHz (and 100 kHz to compare)
+- Sensor read: address W, register, repeated start, address R, 8 data bytes
+- Screen: address, one control byte (0x40), 1024 data bytes, with a start and a stop
+
+**Find:** the clocks and the time for the sensor read at 400 kHz and at 100 kHz, the time for one screen refresh at 400 kHz, and the largest screen refresh rate.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Sensor read in clocks.** Three bytes of setup and 8 data bytes, 9 clocks each, plus a start, a repeated start and a stop:
+
+   $$N = (3 + 8) \times 9 + 3 = 102$$ ✅
+
+2. **Time at 400 kHz and 100 kHz.**
+
+   $$t = \frac{102}{400{,}000} = 255\ \mu\text{s}, \qquad t = \frac{102}{100{,}000} = 1.02\ \text{ms}$$ ✅
+
+3. **Screen refresh.**
+
+   $$N = (1 + 1 + 1024) \times 9 + 2 = 9236, \qquad t = \frac{9236}{400{,}000} = 23.1\ \text{ms}$$ ✅
+
+4. **Largest refresh rate.**
+
+   $$f = \frac{1}{23.1\ \text{ms}} = 43\ \text{frames per second}$$ ✅
+
+5. **Answer and check.** <span data-check="102" data-tol="2" data-label="Clocks for the sensor read" /> <span data-check="255" data-unit="µs" data-label="Sensor read at 400 kHz" /> <span data-check="1.02" data-unit="ms" data-label="Sensor read at 100 kHz" /> <span data-check="23.1" data-unit="ms" data-label="Screen refresh" /> <span data-check="43" data-unit="frames/s" data-tol="1" data-label="Largest refresh rate" /> The screen takes 90 times longer than the sensor. While a blocking transmit runs, the bus and the CPU are both busy for 23 ms, so a vibration sensor on the same bus could not be read on time. Refresh the screen once a second, send only the pages that changed, or send it with DMA. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: An INA226 power monitor on a 12 V line
+
+An INA226 measures the current and power of a 12 V pump circuit through a 10 mΩ shunt. The largest expected current is 8 A. Its registers work like this: shunt voltage register, 2.5 µV a bit; bus voltage register, 1.25 mV a bit; calibration register $CAL = 0.00512 / (I_{LSB} \times R_{shunt})$; power LSB $= 25 \times I_{LSB}$. The firmware reads a shunt register of 1640 and a bus register of 9640.
+
+```text
+  +12 V ──[ 10 mΩ shunt ]──► pump
+            │         │
+           IN+       IN−   INA226
+                           0x40, I2C
+```
+
+**Given:**
+- Shunt: 10 mΩ; largest current 8 A
+- Current LSB: round $8 / 32{,}768$ up to 250 µA
+- Shunt register: 1640; bus register: 9640
+
+**Find:** the CAL value, the power LSB, the shunt voltage, the current, the bus voltage, the power, and the value the power register will hold.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Current LSB.** $8 / 32{,}768 = 244$ µA, rounded up to a clean 250 µA. ✅
+
+2. **Calibration.**
+
+   $$CAL = \frac{0.00512}{0.00025 \times 0.010} = 2048$$ ✅
+
+3. **Power LSB.**
+
+   $$25 \times 0.25\ \text{mA} = 6.25\ \text{mW}$$ ✅
+
+4. **Shunt voltage and current.**
+
+   $$V_{sh} = 1640 \times 2.5\ \mu\text{V} = 4.10\ \text{mV}, \qquad I = \frac{4.10\ \text{mV}}{10\ \text{m}\Omega} = 0.410\ \text{A}$$ ✅
+
+5. **Bus voltage and power.**
+
+   $$V = 9640 \times 1.25\ \text{mV} = 12.05\ \text{V}, \qquad P = 12.05 \times 0.410 = 4.94\ \text{W}$$ ✅
+
+6. **Power register.**
+
+   $$\frac{4.94\ \text{W}}{6.25\ \text{mW}} = 790$$ ✅
+
+7. **Answer and check.** <span data-check="2048" data-tol="0" data-label="CAL" /> <span data-check="6.25" data-unit="mW" data-label="Power LSB" /> <span data-check="4.10" data-unit="mV" data-label="Shunt voltage" /> <span data-check="0.410" data-unit="A" data-label="Current" /> <span data-check="12.05" data-unit="V" data-label="Bus voltage" /> <span data-check="4.94" data-unit="W" data-label="Power" /> <span data-check="790" data-tol="1" data-label="Power register" /> The current register holds $1640 \times 2048 / 2048 = 1640$, and $1640 \times 250\ \mu\text{A} = 0.410$ A, the same as from the shunt. The registers are 16 bits, most significant byte first:
+
+   ```c
+   #define INA226_ADDR (0x40 << 1)
+   uint8_t cal[2] = { 2048 >> 8, 2048 & 0xFF };          /* 0x08, 0x00 */
+   HAL_I2C_Mem_Write(&hi2c1, INA226_ADDR, 0x05, 1, cal, 2, 10);
+   uint8_t b[2];
+   HAL_I2C_Mem_Read(&hi2c1, INA226_ADDR, 0x04, 1, b, 2, 10); /* current */
+   int16_t raw = (int16_t)(b[0] << 8 | b[1]);
+   float amps = raw * 0.00025f;
+   ```
+   ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: How long the EEPROM log lasts
+
+The AT24C256 survives about 1,000,000 write cycles, and it wears page by page: every write to a 64-byte page cycles the whole page. The weather station writes one 8-byte entry every 2 seconds into a circular log of 512 entries. A second design writes one entry a minute and uses the whole 32 KB.
+
+```text
+ page 0: ┌──┬──┬──┬──┬──┬──┬──┬──┐ 64 bytes
+         │e0│e1│e2│e3│e4│e5│e6│e7│ 8 entries
+         └──┴──┴──┴──┴──┴──┴──┴──┘
+```
+
+**Given:**
+- Endurance: 1,000,000 cycles per page
+- Page: 64 bytes, so 8 entries of 8 bytes
+- Design A: 512 entries, one every 2 s
+- Design B: 32,768 bytes = 4096 entries, one every 60 s
+
+**Find:** the time each log covers before it wraps, and the years until the pages wear out in each design.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time covered by design A.**
+
+   $$512 \times 2 = 1024\ \text{s} = 0.284\ \text{h}$$ ✅
+
+2. **Life of design A.** Each page is written 8 times a lap:
+
+   $$\frac{1{,}000{,}000}{8} = 125{,}000\ \text{laps}, \qquad 125{,}000 \times 1024\ \text{s} = 1.28 \times 10^8\ \text{s} = 4.06\ \text{years}$$ ✅
+
+3. **Time covered by design B.**
+
+   $$4096 \times 60 = 245{,}760\ \text{s} = 68.3\ \text{h}$$ ✅
+
+4. **Life of design B.**
+
+   $$125{,}000 \times 245{,}760\ \text{s} = 3.07 \times 10^{10}\ \text{s} = 974\ \text{years}$$ ✅
+
+5. **Answer and check.** <span data-check="0.284" data-unit="h" data-label="Time covered by design A" /> <span data-check="4.06" data-unit="years" data-label="Life of design A" /> <span data-check="68.3" data-unit="h" data-label="Time covered by design B" /> <span data-check="974" data-unit="years" data-label="Life of design B" /> Design A keeps only 17 minutes of history and wears the chip out in about four years, a common field failure. Design B keeps almost three days and will outlast the machine. Keep fast data in RAM, and write averages or events to the EEPROM. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: The BME280 temperature formula by hand
+
+A BME280 returns the calibration words $T_1 = 27{,}504$, $T_2 = 26{,}435$, $T_3 = -1000$ and a raw temperature of 519,888. The driver uses the Bosch integer formula (`>>` is a shift to the right, which divides by a power of two and drops the fraction):
+
+```c
+var1 = ((((adc_T >> 3) - ((int32_t)T1 << 1))) * T2) >> 11;
+var2 = (((((adc_T >> 4) - (int32_t)T1) *
+          ((adc_T >> 4) - (int32_t)T1)) >> 12) * T3) >> 14;
+t_fine = var1 + var2;
+T = (t_fine * 5 + 128) >> 8;   /* in 0.01 °C */
+```
+
+**Given:**
+- $T_1 = 27{,}504$, $T_2 = 26{,}435$, $T_3 = -1000$
+- adc_T = 519,888
+
+**Find:** var1, var2, t_fine and the temperature.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **var1.** $519{,}888 \gg 3 = 64{,}986$ and $2 \times 27{,}504 = 55{,}008$:
+
+   $$\text{var1} = \frac{(64{,}986 - 55{,}008) \times 26{,}435}{2048} = 128{,}793$$ ✅
+
+2. **var2.** $519{,}888 \gg 4 = 32{,}493$, and $32{,}493 - 27{,}504 = 4989$:
+
+   $$\frac{4989^2}{4096} = 6076, \qquad \text{var2} = \frac{6076 \times (-1000)}{16{,}384} = -371$$ ✅
+
+3. **t_fine.**
+
+   $$128{,}793 - 371 = 128{,}422$$ ✅
+
+4. **Temperature.**
+
+   $$T = \frac{128{,}422 \times 5 + 128}{256} = 2508 \Rightarrow 25.08\ ^\circ\text{C}$$ ✅
+
+5. **Answer and check.** <span data-check="128793" data-tol="1" data-label="var1" /> <span data-check="-371" data-tol="1" data-label="var2" /> <span data-check="128422" data-tol="2" data-label="t_fine" /> <span data-check="25.08" data-unit="°C" data-tol="0.01" data-label="Temperature" /> 25.08 °C is a normal room, so the formula and the byte order of the calibration words are right. If T1 had been read with its two bytes swapped, the result would be far outside any real temperature, which is the usual sign of that fault. Keep t_fine: the pressure and humidity formulas need it. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
