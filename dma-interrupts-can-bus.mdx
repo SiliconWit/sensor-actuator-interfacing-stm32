@@ -886,6 +886,226 @@ void CAN_PrintErrorCounters(void)
 In the [capstone, the Multi-Sensor Data Logger](/education/sensor-actuator-interfacing-stm32/multi-sensor-data-logger/), you combine the sensors, storage, display and wireless link of this course into one environmental monitoring station.
 :::
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems come from machines with many nodes on one CAN cable and fast sensors behind DMA: bit timing for 250 kbps, the load of a busy bus, arbitration and filters, a double buffer that must keep up, and a node that falls off the bus. The CAN clock is APB1 at 36 MHz.
+
+### Problem 1: Bit timing for 250 kbps
+
+An agricultural machine runs its CAN bus at 250 kbps, the common rate for longer cables, with the sample point at 87.5 percent. The node uses 16 time quanta a bit: SYNC of 1 tq, then BS1, then BS2.
+
+```text
+ one bit, 16 tq
+ ┌────┬──────────────────┬──────┐
+ │SYNC│       BS1        │ BS2  │
+ └────┴──────────────────┴──────┘
+                         ▲ sample point
+```
+
+**Given:**
+- CAN clock: 36 MHz; bit rate 250 kbps
+- 16 tq a bit; sample point 87.5 percent
+- In the BTR register each field holds its value minus 1
+
+**Find:** the bit time, the prescaler, the time quantum, BS1 and BS2, and the values written to the BRP, TS1 and TS2 fields.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bit time.**
+
+   $$t_{bit} = \frac{1}{250{,}000} = 4\ \mu\text{s}$$ ✅
+
+2. **Prescaler.**
+
+   $$\text{prescaler} = \frac{36{,}000{,}000}{250{,}000 \times 16} = 9, \qquad t_q = \frac{9}{36\ \text{MHz}} = 250\ \text{ns}$$ ✅
+
+3. **Segments.** The sample point comes after $0.875 \times 16 = 14$ tq, which is SYNC plus BS1:
+
+   $$BS1 = 14 - 1 = 13\ \text{tq}, \qquad BS2 = 16 - 14 = 2\ \text{tq}$$ ✅
+
+4. **Register fields.** BRP = 9 minus 1 = 8, TS1 = 13 minus 1 = 12, TS2 = 2 minus 1 = 1. In CubeMX you type the prescaler 9 and choose "13 Times" and "2 Times"; it subtracts the 1 for you. ✅
+
+5. **Answer and check.** <span data-check="4" data-unit="µs" data-tol="0" data-label="Bit time" /> <span data-check="9" data-tol="0" data-label="Prescaler" /> <span data-check="250" data-unit="ns" data-label="Time quantum" /> <span data-check="13" data-unit="tq" data-tol="0" data-label="BS1" /> <span data-check="2" data-unit="tq" data-tol="0" data-label="BS2" /> <span data-check="8" data-tol="0" data-label="BRP field" /> <span data-check="12" data-tol="0" data-label="TS1 field" /> <span data-check="1" data-tol="0" data-label="TS2 field" /> Check: $16 \times 250$ ns = 4 µs, and $(1 + 13) / 16 = 87.5$ percent. Every node on the bus must use the same bit time; the sample points may differ a little, but keep them all inside 75 to 90 percent. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: How loaded is the bus?
+
+A packaging line has 12 nodes. Each sends one frame with 8 data bytes 100 times a second, at 250 kbps. A standard frame has $44 + 8n$ bits for n data bytes, then 3 bits of space before the next frame. In the worst case the controller adds one stuff bit after every 4 bits of the stuffed part, which has $34 + 8n$ bits: $\lfloor (34 + 8n - 1)/4 \rfloor$ stuff bits.
+
+**Given:**
+- 12 nodes, 100 frames a second each, 8 data bytes
+- Bit rate: 250 kbps, then 500 kbps
+- Frame: $44 + 8n$ bits plus 3 bits of space; worst-case stuffing as above
+
+**Find:** the bits of one frame with its space, the worst-case stuff bits, the bits on the wire, the bus load at 250 kbps and at 500 kbps.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Frame and space.**
+
+   $$44 + 8 \times 8 + 3 = 111\ \text{bits}$$ ✅
+
+2. **Worst-case stuff bits.**
+
+   $$\left\lfloor \frac{34 + 64 - 1}{4} \right\rfloor = 24$$ ✅
+
+3. **Bits on the wire.**
+
+   $$111 + 24 = 135\ \text{bits}$$ ✅
+
+4. **Load at 250 kbps.**
+
+   $$\frac{12 \times 100 \times 135}{250{,}000} = 0.648 = 64.8\ \%$$ ✅
+
+5. **Load at 500 kbps.**
+
+   $$\frac{162{,}000}{500{,}000} = 32.4\ \%$$ ✅
+
+6. **Answer and check.** <span data-check="111" data-tol="0" data-label="Frame with its space" /> <span data-check="24" data-tol="0" data-label="Worst-case stuff bits" /> <span data-check="135" data-tol="0" data-label="Bits on the wire" /> <span data-check="64.8" data-unit="%" data-label="Load at 250 kbps" /> <span data-check="32.4" data-unit="%" data-label="Load at 500 kbps" /> A common rule keeps a CAN bus under about 50 percent, so that low-priority frames still get through and retransmissions have room. 64.8 percent is too high. Raise the bit rate if the cable is short enough (500 kbps allows about 100 m), send the slow values less often, or pack two values in one frame. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Who wins the bus, and who listens
+
+Two nodes start a frame in the same bit time. Node A sends ID 0x100 (its sensor value) and a motor drive sends ID 0x0F5 (a speed command). Node B uses the mask filter of this lesson: ID 0x100 with mask 0x700, written into the filter registers shifted left by 5.
+
+```text
+ ID bit:   10  9  8  7  6  5  4  3  2  1  0
+ 0x100:     0  0  1  0  0  0  0  0  0  0  0
+ 0x0F5:     0  0  0  1  1  1  1  0  1  0  1
+```
+
+**Given:**
+- IDs: 0x100 and 0x0F5, 11 bits, sent from bit 10 down
+- A 0 (dominant) beats a 1 (recessive)
+- Filter: ID 0x100, mask 0x700; register value = ID shifted left by 5
+
+**Find:** the ID bit at which arbitration is decided and which ID wins, the FilterIdHigh and FilterMaskIdHigh values in decimal, and whether IDs 0x1A3 and 0x200 pass the filter.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Arbitration.** Bits 10 and 9 are 0 for both. At bit 8, node A sends 1 and the drive sends 0; node A reads 0, loses and stops. The drive's 0x0F5 wins, as the lower ID must. ✅
+
+2. **Filter registers.**
+
+   $$\text{0x100} \ll 5 = \text{0x2000} = 8192, \qquad \text{0x700} \ll 5 = \text{0xE000} = 57{,}344$$ ✅
+
+3. **ID 0x1A3.** $\text{0x1A3} \,\&\, \text{0x700} = \text{0x100}$, equal to the filter ID: it passes. ✅
+
+4. **ID 0x200.** $\text{0x200} \,\&\, \text{0x700} = \text{0x200}$, not 0x100: it is rejected in hardware and the CPU never sees it. ✅
+
+5. **Answer and check.** <span data-check="8" data-tol="0" data-label="ID bit that decides" /> <span data-check="8192" data-tol="0" data-label="FilterIdHigh (decimal)" /> <span data-check="57344" data-tol="0" data-label="FilterMaskIdHigh (decimal)" /> The losing node does not damage the winning frame; it simply sends again when the bus is free, so its value arrives a frame time late. Give the IDs that must never wait, such as an emergency stop or a speed command, the lowest numbers. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: A double buffer that must keep up
+
+Node A samples a vibration sensor with the ADC every 21 µs into a circular DMA buffer of 512 samples. The half-transfer and transfer-complete interrupts each hand 256 samples to the CPU, which must finish with them before DMA comes back. The processing takes about 40 CPU cycles a sample at 72 MHz.
+
+```text
+ DMA writes ─► ┌───────────┬───────────┐
+               │ half A    │ half B    │
+               │ 256       │ 256       │
+               └───────────┴───────────┘
+  HT: CPU reads A        TC: CPU reads B
+```
+
+**Given:**
+- One sample every 21 µs
+- Buffer: 512 samples, two halves of 256
+- Processing: 40 cycles a sample; CPU clock 72 MHz
+
+**Find:** the time to fill one half, the CPU cycles in that time, the share of the CPU the processing uses, and the interrupts a second, compared with one interrupt for every sample.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time to fill one half.**
+
+   $$256 \times 21\ \mu\text{s} = 5.376\ \text{ms}$$ ✅
+
+2. **CPU cycles in that time.**
+
+   $$5.376 \times 10^{-3} \times 72 \times 10^6 = 387{,}072$$ ✅
+
+3. **CPU share.**
+
+   $$\frac{256 \times 40}{387{,}072} = 0.0265 = 2.6\ \%$$ ✅
+
+4. **Interrupts a second.**
+
+   $$\frac{1}{5.376\ \text{ms}} = 186\ \text{a second}, \quad \text{against} \quad \frac{1}{21\ \mu\text{s}} = 47{,}619$$ ✅
+
+5. **Answer and check.** <span data-check="5.376" data-unit="ms" data-label="Time to fill one half" /> <span data-check="387072" data-tol="1" data-label="CPU cycles in that time" /> <span data-check="2.6" data-unit="%" data-tol="0.1" data-label="CPU share" /> <span data-check="186" data-unit="per s" data-tol="1" data-label="Interrupts a second" /> The CPU has 97 percent of its time left and 256 times fewer interrupts. The limit is not the average but the worst case: if a higher-priority interrupt or a long CAN handler holds the CPU for more than 5.4 ms, DMA overwrites a half that was not read. Keep the other handlers short, or make the buffer longer. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: A node that falls off the bus
+
+A broken CAN transceiver makes every frame a node sends fail. Each failed transmission adds 8 to its transmit error counter (TEC). At 128 the node becomes error passive, and at 256 it goes bus off. To rejoin, it must see 128 times 11 recessive bits.
+
+```text
+ TEC:  0 ──► 128 ──────► 256
+      active  passive   bus off
+```
+
+**Given:**
+- TEC rises by 8 for each failed transmission
+- Error passive at 128; bus off at 256
+- Rejoin: 128 x 11 recessive bits
+- Bit rates: 500 kbps and 125 kbps
+
+**Find:** the failed transmissions until error passive, the failed transmissions until bus off, and the shortest time to rejoin at 500 kbps and at 125 kbps.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **To error passive.**
+
+   $$\frac{128}{8} = 16$$ ✅
+
+2. **To bus off.**
+
+   $$\frac{256}{8} = 32$$ ✅
+
+3. **Rejoin at 500 kbps.**
+
+   $$\frac{128 \times 11}{500{,}000} = 2.816\ \text{ms}$$ ✅
+
+4. **Rejoin at 125 kbps.**
+
+   $$\frac{1408}{125{,}000} = 11.26\ \text{ms}$$ ✅
+
+5. **Answer and check.** <span data-check="16" data-tol="0" data-label="Failed sends to error passive" /> <span data-check="32" data-tol="0" data-label="Failed sends to bus off" /> <span data-check="2.816" data-unit="ms" data-label="Rejoin at 500 kbps" /> <span data-check="11.26" data-unit="ms" data-label="Rejoin at 125 kbps" /> A node goes bus off after only 32 bad frames, a fraction of a second, which is the point: it stops a faulty node from jamming the others. If the fault stays, automatic bus-off recovery makes the node go off and on again many times a second. Count the bus-off events and report them, because a node that rejoins quietly hides a broken cable. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
