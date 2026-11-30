@@ -1263,6 +1263,235 @@ A logger that writes only to an SD card keeps its data in one place, and nobody 
   </Card>
 </CardGrid>
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems check the whole station as one machine: how long it runs on a battery, the longest pass of the main loop, the data it makes, the alarm setpoint from the potentiometer, and a watchdog that resets it if a task hangs. Each uses the numbers of this lesson.
+
+### Problem 1: How long the station runs on a battery
+
+The station is moved to a greenhouse with no mains, on a 2000 mAh battery. On average the STM32 draws 30 mA, the OLED 10 mA and the BME280 0.3 mA. The SD card draws 50 mA for about 20 ms each second while it writes. The HC-05 draws 8 mA while connected and 30 mA while it sends, which is 67.7 ms every 2 s. The relay stays off.
+
+**Given:**
+- Battery: 2000 mAh
+- STM32 30 mA, OLED 10 mA, BME280 0.3 mA, all the time
+- SD card: 50 mA for 20 ms in each second
+- HC-05: 8 mA, or 30 mA for 67.7 ms in each 2 s
+
+**Find:** the average current of the SD card and of the HC-05, the total average current, the hours on the battery, and the hours if the OLED and the HC-05 are removed.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **SD card average.**
+
+   $$50 \times \frac{0.020}{1} = 1.0\ \text{mA}$$ ✅
+
+2. **HC-05 average.**
+
+   $$8 + (30 - 8) \times \frac{0.0677}{2} = 8.74\ \text{mA}$$ ✅
+
+3. **Total.**
+
+   $$30 + 10 + 0.3 + 1.0 + 8.74 = 50.0\ \text{mA}$$ ✅
+
+4. **Hours on the battery.**
+
+   $$\frac{2000}{50.0} = 40\ \text{h}$$ ✅
+
+5. **Without OLED and HC-05.**
+
+   $$30 + 0.3 + 1.0 = 31.3\ \text{mA}, \qquad \frac{2000}{31.3} = 63.9\ \text{h}$$ ✅
+
+6. **Answer and check.** <span data-check="1.0" data-unit="mA" data-label="SD card average" /> <span data-check="8.74" data-unit="mA" data-label="HC-05 average" /> <span data-check="50.0" data-unit="mA" data-label="Total average current" /> <span data-check="40" data-unit="h" data-label="Hours on the battery" /> <span data-check="63.9" data-unit="h" data-label="Hours without OLED and HC-05" /> Removing the OLED and the radio gains only 60 percent, because the STM32 itself is the largest load. A greenhouse logger that must run for months has to sleep: in Stop mode between readings the STM32 draws under 20 µA, and the average falls to a few hundred microamperes. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: The longest pass of the main loop
+
+Every 2 seconds all the tasks of the timing table fall due in the same pass. The sensor read and the alarm check take about 1 ms each, the OLED sends 1032 bytes at 400 kHz (9 clocks a byte), the SD card write takes 30 ms on this card, and the Bluetooth message is 65 characters at 9600 baud (10 bits a character). The loop ends with a 10 ms wait. Buttons are read once a pass.
+
+```text
+ one pass at t = 2000 ms
+ ┌─┬─┬────────┬──────┬───────────────┬──┐
+ │S│A│ OLED   │ SD   │ Bluetooth     │10│
+ └─┴─┴────────┴──────┴───────────────┴──┘
+```
+
+**Given:**
+- Sensor 1 ms, alarm 1 ms
+- OLED: 1032 bytes x 9 clocks at 400 kHz
+- SD card: 30 ms
+- Bluetooth: 65 characters x 10 bits at 9600 baud
+- Wait: 10 ms
+
+**Find:** the OLED time, the Bluetooth time, the length of the longest pass, and the shortest button press that is always seen.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **OLED time.**
+
+   $$\frac{1032 \times 9}{400{,}000} = 23.2\ \text{ms}$$ ✅
+
+2. **Bluetooth time.**
+
+   $$\frac{65 \times 10}{9600} = 67.7\ \text{ms}$$ ✅
+
+3. **Longest pass.**
+
+   $$1 + 1 + 23.2 + 30 + 67.7 + 10 = 132.9\ \text{ms}$$ ✅
+
+4. **Shortest safe press.** A press is seen only if the pin is still low when the next pass reads it, so it must last longer than the longest pass: about 133 ms. ✅
+
+5. **Answer and check.** <span data-check="23.2" data-unit="ms" data-label="OLED time" /> <span data-check="67.7" data-unit="ms" data-label="Bluetooth time" /> <span data-check="132.9" data-unit="ms" data-label="Longest pass" /> <span data-check="133" data-unit="ms" data-tol="1" data-label="Shortest press always seen" /> A quick tap lasts 50 to 100 ms, so in this pass it can be lost. Half the pass is the Bluetooth send: with `HAL_UART_Transmit_DMA()` it costs almost nothing, and the pass falls to about 65 ms. An EXTI interrupt on the buttons removes the problem fully. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: The data the station makes
+
+Each second the station writes one CSV line of about 40 bytes to the SD card. Every 2 seconds it sends a JSON message of 65 characters over the HC-05 at 9600 baud.
+
+**Given:**
+- CSV: 40 bytes a second
+- JSON: 65 characters every 2 s, 10 bits a character at 9600 baud
+- SD card: 8 GB
+
+**Find:** the CSV data a day in MB, the years until an 8 GB card is full, the average Bluetooth data rate in bytes a second, and the share of the 9600 baud link it uses.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **CSV a day.**
+
+   $$40 \times 86{,}400 = 3{,}456{,}000\ \text{bytes} = 3.46\ \text{MB}$$ ✅
+
+2. **Years to fill 8 GB.**
+
+   $$\frac{8 \times 10^9}{3.456 \times 10^6 \times 365} = 6.3\ \text{years}$$ ✅
+
+3. **Bluetooth rate.**
+
+   $$\frac{65}{2} = 32.5\ \text{bytes/s}$$ ✅
+
+4. **Link share.**
+
+   $$\frac{65 \times 10 / 2}{9600} = 3.4\ \%$$ ✅
+
+5. **Answer and check.** <span data-check="3.46" data-unit="MB" data-label="CSV a day" /> <span data-check="6.3" data-unit="years" data-label="Years to fill the card" /> <span data-check="32.5" data-unit="bytes/s" data-label="Bluetooth rate" /> <span data-check="3.4" data-unit="%" data-label="Link share" /> The card will not fill in the life of the station, so start a new file each day rather than keep one file growing: a damaged file then costs one day, not years. The Bluetooth link is almost idle, so sending once a second would cost nothing. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: The alarm setpoint from the potentiometer
+
+The potentiometer sets the alarm temperature: the ADC code 0 to 4095 maps to 0 to 50 °C. The relay switches on above the setpoint and off only when the temperature falls 1 °C below it. The ADC reads 2867, and the reading wanders by plus or minus 8 counts.
+
+```text
+ relay
+  on  ┤          ┌────────────►
+      │          │      ▲
+ off  ┤──────────┼──────┘
+      └──────────┴──────┴─────► °C
+               34.0   35.0
+```
+
+**Given:**
+- Mapping: $T_{set} = \text{code} \times 50 / 4095$
+- Code: 2867; noise plus or minus 8 counts
+- Hysteresis: off at $T_{set} - 1$ °C
+
+**Find:** the setpoint, the temperature for one count, the wander of the setpoint, and the temperature at which the relay switches off. Then write the alarm logic.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Setpoint.**
+
+   $$T_{set} = \frac{2867 \times 50}{4095} = 35.0\ ^\circ\text{C}$$ ✅
+
+2. **One count.**
+
+   $$\frac{50}{4095} = 0.0122\ ^\circ\text{C}$$ ✅
+
+3. **Wander of the setpoint.**
+
+   $$8 \times 0.0122 = 0.098\ ^\circ\text{C}$$ ✅
+
+4. **Switch-off temperature.** $35.0 - 1 = 34.0$ °C. ✅
+
+5. **Alarm logic.**
+
+   ```c
+   float t_set = adc_code * 50.0f / 4095.0f;
+   if (!relay_on && temp_c > t_set)            relay_on = 1;
+   else if (relay_on && temp_c < t_set - 1.0f) relay_on = 0;
+   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_12, relay_on ? GPIO_PIN_SET : GPIO_PIN_RESET);
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="35.0" data-unit="°C" data-label="Setpoint" /> <span data-check="0.0122" data-unit="°C" data-label="One count" /> <span data-check="0.098" data-unit="°C" data-label="Wander of the setpoint" /> <span data-check="34.0" data-unit="°C" data-label="Switch-off temperature" /> The setpoint wanders by 0.1 °C and the sensor by a similar amount, so with no hysteresis a temperature near 35 °C would click the relay on and off many times a minute and wear its contacts. The 1 °C band is ten times the wander. Smooth the potentiometer reading with an average of 8 or 16 samples as well. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: A watchdog for the station
+
+If a task hangs (an SD card that never answers, an I2C bus held low), the station must restart by itself. The independent watchdog (IWDG) counts from its own LSI clock, about 40 kHz, which can be anywhere from 30 to 60 kHz on this chip. With a prescaler of 64 the timeout is $(RL + 1) \times 64 / f_{LSI}$. The main loop refreshes it once a pass, and the longest pass is about 133 ms.
+
+```text
+ main loop ──► refresh ──► IWDG counts down
+                             │ reaches 0
+                             ▼
+                           reset
+```
+
+**Given:**
+- LSI: 40 kHz nominal, 30 to 60 kHz real
+- Prescaler: 64; reload RL from 0 to 4095
+- Target timeout: 500 ms at 40 kHz
+- Longest pass: 133 ms
+
+**Find:** the reload value, the timeout at 40 kHz, and the timeout at the two ends of the LSI range.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Reload.**
+
+   $$RL + 1 = \frac{0.5 \times 40{,}000}{64} = 312.5 \quad \Rightarrow \quad RL = 312$$ ✅
+
+2. **Timeout at 40 kHz.**
+
+   $$\frac{313 \times 64}{40{,}000} = 0.501\ \text{s}$$ ✅
+
+3. **At 30 kHz and 60 kHz.**
+
+   $$\frac{313 \times 64}{30{,}000} = 0.668\ \text{s}, \qquad \frac{313 \times 64}{60{,}000} = 0.334\ \text{s}$$ ✅
+
+4. **Answer and check.** <span data-check="312" data-tol="0" data-label="Reload value" /> <span data-check="0.501" data-unit="s" data-label="Timeout at 40 kHz" /> <span data-check="0.668" data-unit="s" data-label="Timeout at 30 kHz" /> <span data-check="0.334" data-unit="s" data-label="Timeout at 60 kHz" /> Even with the fastest LSI the timeout, 334 ms, is more than twice the longest pass, so a healthy station is never reset. Refresh the watchdog in one place only, at the end of the main loop, never inside a task or an interrupt; then a hung task always leads to a reset. Read the reset flags at startup and log a watchdog reset, so that a station that restarts every night is noticed. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
