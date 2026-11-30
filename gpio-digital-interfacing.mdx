@@ -744,6 +744,261 @@ On a real site, an object that stays near 20 cm gives readings a few millimetres
 Without a relay module, connect PA3 to an LED through a 330 ohm resistor. The logic is inverted (the LED lights when the relay would be off), but it tests the alarm logic before the relay arrives.
 :::
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems use the pins of a Blue Pill on real machines: a guard switch that bounces, panel lamps, a water tank read by sound, a relay coil with its flyback diode, and a part counter that a slow main loop can miss. The board runs at 72 MHz on 3.3 V.
+
+### Problem 1: Debouncing a machine guard switch
+
+A guard door on a packing machine has a microswitch. The switch bounces for up to 15 ms when it opens or closes. The input uses an external 4.7 kΩ pull-up to 3.3 V and a capacitor from the pin to GND, as in the hardware debouncing circuit above. The internal pull-up is off.
+
+```text
+  3.3 V
+    │
+  [4.7k]  pull-up R
+    │
+    ├────────┬──────► PB12
+    │        │
+  switch    [C]  ?
+    │        │
+   GND      GND
+```
+
+**Given:**
+- Pull-up: R = 4.7 kΩ to 3.3 V
+- Longest bounce: 15 ms
+- The pin reads high again above 65 percent of the supply, after $1.05\,RC$
+- Capacitors you can buy: 1, 2.2, 3.3, 4.7 µF
+
+**Find:** the smallest capacitor that covers the bounce, the standard value to fit, the time to read high with that value, and the current in the pull-up while the switch is closed.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time to 65 percent.** The capacitor charges through R as $V = 3.3\,(1 - e^{-t/RC})$. It reaches 65 percent when $e^{-t/RC} = 0.35$:
+
+   $$t = RC \ln\frac{1}{0.35} = 1.05\,RC$$ ✅
+
+2. **Smallest capacitor.** The time must be at least 15 ms:
+
+   $$C \geq \frac{0.015}{1.05 \times 4700} = 3.04\ \mu\text{F}$$ ✅
+
+3. **Standard value.** 2.2 µF is too small, so fit 3.3 µF:
+
+   $$t = 1.05 \times 4700 \times 3.3 \times 10^{-6} = 16.3\ \text{ms}$$ ✅
+
+4. **Current while closed.**
+
+   $$I = \frac{3.3}{4700} = 0.70\ \text{mA}$$ ✅
+
+5. **Answer and check.** <span data-check="3.04" data-unit="µF" data-label="Smallest capacitor" /> <span data-check="3.3" data-unit="µF" data-label="Capacitor to fit" /> <span data-check="16.3" data-unit="ms" data-label="Time to read high" /> <span data-check="0.70" data-unit="mA" data-label="Pull-up current while closed" /> 16.3 ms is longer than the 15 ms bounce, so no gap inside a bounce lets the pin rise. The press still reads at once, because closed contacts empty the capacitor in microseconds. A guard that is held closed all shift draws 0.70 mA, which matters only on a battery device. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Indicator lamps on a control panel
+
+A pump controller has a red "fault" LED and a green "running" LED, each driven from its own STM32 pin through a 330 Ω resistor. The red LED keeps 1.8 V and the green LED keeps 2.1 V. The designer wants about 5 mA in the red LED.
+
+```text
+  PB1 ──[ R ]──►|── GND    red, 1.8 V
+  PB0 ──[330]──►|── GND    green, 2.1 V
+```
+
+**Given:**
+- Pin high: 3.3 V
+- Red LED: 1.8 V; green LED: 2.1 V
+- Working limit: about 8 mA per pin
+
+**Find:** the resistor for exactly 5 mA in the red LED, the current in the red LED with the standard 330 Ω, and the current in the green LED with 330 Ω.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Resistor for 5 mA.**
+
+   $$R = \frac{3.3 - 1.8}{0.005} = 300\ \Omega$$ ✅
+
+2. **Red LED with 330 Ω.**
+
+   $$I = \frac{3.3 - 1.8}{330} = 4.55\ \text{mA}$$ ✅
+
+3. **Green LED with 330 Ω.**
+
+   $$I = \frac{3.3 - 2.1}{330} = 3.64\ \text{mA}$$ ✅
+
+4. **Answer and check.** <span data-check="300" data-unit="Ω" data-label="Resistor for 5 mA" /> <span data-check="4.55" data-unit="mA" data-label="Red LED current" /> <span data-check="3.64" data-unit="mA" data-label="Green LED current" /> Both are well under 8 mA a pin. 330 Ω is the nearest common value above 300 Ω, so the red LED is a little dimmer than planned, never brighter. A higher forward voltage leaves less voltage for the resistor, so the green LED gets less current from the same resistor. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Water level by ultrasound
+
+An HC-SR04 is fixed 200 cm above the floor of a water tank, looking down. Its echo is 4640 µs long. The firmware times the echo with the DWT counter at 72 MHz and uses the 58 µs per cm rule, which holds at 20 °C. In the afternoon the air in the tank is 30 °C. The speed of sound in air is about $c = 331.3 + 0.606\,T$ m/s, with T in °C.
+
+```text
+  ┌──[HC-SR04]──┐ ─┬─
+  │             │  │ distance d
+  │             │ ─┴─
+  │~~~~~~~~~~~~~│ ─┬─
+  │    water    │  │ level h
+  │             │  │
+  └─────────────┘ ─┴─
+   sensor 200 cm above the floor
+```
+
+**Given:**
+- Sensor to tank floor: 200 cm
+- Echo pulse: 4640 µs
+- DWT clock: 72 MHz; rule: $d = t / 58$ (t in µs, d in cm)
+- Air in the tank: 30 °C
+
+**Find:** the DWT counts for the echo, the distance and the water level by the 58 rule, and the true water level at 30 °C.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **DWT counts.**
+
+   $$N = 4640 \times 72 = 334{,}080$$ ✅
+
+2. **Distance by the 58 rule.**
+
+   $$d = \frac{4640}{58} = 80.0\ \text{cm}$$ ✅
+
+3. **Level by the 58 rule.**
+
+   $$h = 200 - 80.0 = 120.0\ \text{cm}$$ ✅
+
+4. **True distance at 30 °C.**
+
+   $$c = 331.3 + 0.606 \times 30 = 349.5\ \text{m/s}, \qquad d = \frac{4640 \times 10^{-6} \times 349.5}{2} = 81.1\ \text{cm}$$ ✅
+
+5. **True level.**
+
+   $$h = 200 - 81.1 = 118.9\ \text{cm}$$ ✅
+
+6. **Answer and check.** <span data-check="334080" data-tol="0" data-label="DWT counts" /> <span data-check="80.0" data-unit="cm" data-label="Distance by the 58 rule" /> <span data-check="120.0" data-unit="cm" data-label="Level by the 58 rule" /> <span data-check="118.9" data-unit="cm" data-label="True level at 30 °C" /> The fixed rule reads the level 1.1 cm too high on a warm afternoon. For a tank that is enough to ignore; for billing water it is not. A cheap temperature sensor beside the HC-SR04 lets the firmware use the true speed of sound. The count fits easily in the 32-bit DWT counter, which wraps only after 59.6 s. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: A bare relay coil with a flyback diode
+
+A conveyor stop uses a bare 12 V relay with a 400 Ω coil and an inductance of about 0.5 H. PA3 drives the coil through an NPN transistor (base resistor $R_B$). A 1N4148 diode sits across the coil, cathode to +12 V. To make sure the transistor is fully on, the base current is one tenth of the coil current.
+
+```text
+        +12 V ────┬──────┐
+                  │      │
+               [coil]   ─▲─ 1N4148
+                  │      │
+                  ├──────┘
+                  │  C
+  PA3 ──[RB]──── B  NPN
+                  │  E
+                 GND
+```
+
+**Given:**
+- Coil: 12 V, 400 Ω, 0.5 H
+- Transistor: base to emitter 0.7 V; collector to emitter about 0 V when on
+- Pin high: 3.3 V; resistor values: 680, 820, 1000 Ω
+
+**Find:** the coil current, the base resistor for a base current of one tenth of it, the standard value to fit and its base current, the energy stored in the coil, and the time constant of the current decay through the diode when the transistor turns off.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Coil current.**
+
+   $$I_C = \frac{12}{400} = 30\ \text{mA}$$ ✅
+
+2. **Base resistor.** The base current is 3 mA:
+
+   $$R_B = \frac{3.3 - 0.7}{0.003} = 867\ \Omega$$ ✅
+
+3. **Standard value.** Fit the next lower value, 820 Ω, so the base current is at least 3 mA:
+
+   $$I_B = \frac{3.3 - 0.7}{820} = 3.17\ \text{mA}$$ ✅
+
+4. **Energy in the coil.**
+
+   $$E = \tfrac{1}{2} L I^2 = 0.5 \times 0.5 \times 0.030^2 = 225\ \mu\text{J}$$ ✅
+
+5. **Decay through the diode.** The current circulates through the coil and the diode and dies with
+
+   $$\tau = \frac{L}{R} = \frac{0.5}{400} = 1.25\ \text{ms}$$ ✅
+
+6. **Answer and check.** <span data-check="30" data-unit="mA" data-label="Coil current" /> <span data-check="867" data-unit="Ω" data-label="Base resistor" /> <span data-check="820" data-unit="Ω" data-label="Resistor to fit" /> <span data-check="3.17" data-unit="mA" data-label="Base current" /> <span data-check="225" data-unit="µJ" data-label="Energy in the coil" /> <span data-check="1.25" data-unit="ms" data-label="Decay time constant" /> 3.17 mA is well inside the 8 mA a pin should give. Without the diode, the 225 µJ has nowhere to go: the coil drives the collector far above 12 V until the transistor breaks down. With the diode the collector rises only to about 12.7 V. The relay releases a few milliseconds late, which a conveyor stop can accept. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: Counting parts that the main loop misses
+
+An inductive sensor on a conveyor pulls PB5 low for 4 ms each time a metal part passes, up to 10 parts a second. The first firmware reads the pin once in each pass of the main loop. A pass takes 52 ms when the buzzer beeps, which is most of the time.
+
+```text
+  part     ┐  ┌──────────┐  ┌──────
+  PB5      └──┘  4 ms    └──┘
+  reads  ▲            ▲            ▲
+         |<-- 52 ms ->|
+```
+
+**Given:**
+- Pulse: low for 4 ms, at most 10 per second
+- Loop time: 52 ms; the pin is read once a loop, at a time not tied to the parts
+
+**Find:** the chance that one pulse is seen, the longest loop time that never misses a pulse, and the parts a shift of 8 hours would count at full rate. Then write the interrupt code that counts every part.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Chance of a read inside a pulse.** The read lands at a random time in the 52 ms, and the pulse covers 4 ms of it:
+
+   $$p = \frac{4}{52} = 0.077 = 7.7\ \%$$ ✅
+
+2. **Longest safe loop.** A read must fall inside every pulse, so the loop must take no more than the pulse: 4 ms. A beep of 50 ms in the loop makes that impossible. ✅
+
+3. **Parts in a shift.**
+
+   $$N = 10 \times 3600 \times 8 = 288{,}000$$ ✅
+
+4. **Count in an interrupt.** Set PB5 as EXTI5 on the falling edge, with a pull-up. The callback runs on every edge, whatever the main loop is doing:
+
+   ```c
+   volatile uint32_t parts = 0;
+
+   void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin) {
+       if (GPIO_Pin == GPIO_PIN_5) {
+           parts++;          /* one falling edge, one part */
+       }
+   }
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="7.7" data-unit="%" data-label="Chance one pulse is seen" /> <span data-check="4" data-unit="ms" data-tol="0" data-label="Longest safe loop time" /> <span data-check="288000" data-tol="0" data-label="Parts in 8 hours" /> With polling, the count would show about 22,000 of the 288,000 parts. An inductive sensor has a transistor output and does not bounce, so no debounce is needed. The main loop reads `parts` with interrupts briefly off, or simply as one 32-bit read, which is atomic on a Cortex-M3. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
