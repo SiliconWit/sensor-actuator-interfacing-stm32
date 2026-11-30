@@ -671,6 +671,269 @@ If the ADC values do not change or are wrong, check three things:
 3. VDDA must be connected to 3.3V. Some low-cost boards leave this pin open.
 :::
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems read real plant signals with the Blue Pill ADC: a thermistor on a motor housing, a 4 to 20 mA pressure transmitter, a Hall effect current sensor on a pump motor, mains hum on a long sensor cable, and the time a scan of four channels takes. The ADC is 12 bits on 3.3 V, so one step is 3.3 / 4096 = 0.806 mV. Problem 4 can be checked on the [sensor signal bench](/learn/simulators/sensor-signal/).
+
+### Problem 1: A thermistor on a motor housing
+
+A 10 kΩ NTC thermistor (B = 3950) is glued to the housing of a fan motor. It is wired as in this lesson: the NTC on top, a fixed 10 kΩ below, the middle point on PA1. The ADC reads 2730. The firmware must also raise an alarm at 80 °C.
+
+```text
+  3.3 V ──[NTC]──┬──► PA1
+                 │
+               [10k]
+                 │
+                GND
+```
+
+**Given:**
+- NTC: 10 kΩ at 25 °C (298.15 K), B = 3950 K
+- Fixed resistor: 10 kΩ below the NTC; supply 3.3 V
+- ADC: 12 bits, $V = \text{code} \times 3.3 / 4096$
+- Reading: 2730
+
+**Find:** the voltage at PA1, the thermistor resistance, the housing temperature, and the ADC code at which the 80 °C alarm should trip.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Voltage.**
+
+   $$V = 2730 \times \frac{3.3}{4096} = 2.199\ \text{V}$$ ✅
+
+2. **Thermistor resistance.** Solve the divider for the top resistor:
+
+   $$R_{NTC} = 10{,}000 \times \frac{3.3 - 2.199}{2.199} = 5004\ \Omega$$ ✅
+
+3. **Temperature by the Beta equation.**
+
+   $$\frac{1}{T} = \frac{1}{298.15} + \frac{1}{3950} \ln\frac{5004}{10{,}000} \quad \Rightarrow \quad T = 314.6\ \text{K} = 41.4\ ^\circ\text{C}$$ ✅
+
+4. **Resistance at 80 °C.**
+
+   $$R_{80} = 10{,}000\, e^{3950\left(\frac{1}{353.15} - \frac{1}{298.15}\right)} = 1270\ \Omega$$ ✅
+
+5. **Alarm code.**
+
+   $$V_{80} = 3.3 \times \frac{10{,}000}{1270 + 10{,}000} = 2.928\ \text{V}, \qquad \text{code} = \frac{2.928}{3.3} \times 4096 = 3634$$ ✅
+
+6. **Answer and check.** <span data-check="2.199" data-unit="V" data-label="Voltage at PA1" /> <span data-check="5004" data-unit="Ω" data-label="Thermistor resistance" /> <span data-check="41.4" data-unit="°C" data-label="Housing temperature" /> <span data-check="3634" data-tol="2" data-label="Alarm code at 80 °C" /> A warmer housing means a lower NTC resistance and a higher code, so the alarm test is `if (code >= 3634)`. Comparing raw codes in the loop needs no logarithm at all; the Beta equation is needed only for the number shown on the display. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: A 4 to 20 mA pressure transmitter
+
+A pump line has a pressure transmitter with a 0 to 6 bar range and a 4 to 20 mA output. The loop current flows through a 150 Ω sense resistor to GND, and the voltage across it goes to PA0. The ADC reads 2234.
+
+```text
+  +24 V ──► transmitter ──┬──► PA0
+            0 to 6 bar    │
+                        [150R]
+                          │
+                         GND
+```
+
+**Given:**
+- Transmitter: 4 mA at 0 bar, 20 mA at 6 bar
+- Sense resistor: 150 Ω
+- ADC: 12 bits, 3.3 V, 4096 steps
+
+**Find:** the ADC codes at 4 mA and at 20 mA, the loop current and the pressure for the reading 2234, and the pressure for one ADC step.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Codes at the ends.**
+
+   $$V_4 = 0.004 \times 150 = 0.60\ \text{V} \Rightarrow 0.60 \times \frac{4096}{3.3} = 745$$
+
+   $$V_{20} = 0.020 \times 150 = 3.00\ \text{V} \Rightarrow 3.00 \times \frac{4096}{3.3} = 3724$$ ✅
+
+2. **Loop current for 2234.**
+
+   $$V = 2234 \times \frac{3.3}{4096} = 1.800\ \text{V}, \qquad I = \frac{1.800}{150} = 12.0\ \text{mA}$$ ✅
+
+3. **Pressure.**
+
+   $$P = \frac{12.0 - 4}{16} \times 6 = 3.00\ \text{bar}$$ ✅
+
+4. **Pressure for one step.**
+
+   $$\frac{6\ \text{bar}}{3724 - 745} = 2.01\ \text{mbar per step}$$ ✅
+
+5. **Answer and check.** <span data-check="745" data-tol="1" data-label="Code at 4 mA" /> <span data-check="3724" data-tol="1" data-label="Code at 20 mA" /> <span data-check="12.0" data-unit="mA" data-label="Loop current" /> <span data-check="3.00" data-unit="bar" data-label="Pressure" /> <span data-check="2.01" data-unit="mbar" data-label="Pressure for one step" /> 12 mA is the middle of the loop range and 3 bar is the middle of the pressure range, as it should be. A code under about 700 means a current below 4 mA: a broken wire or a dead transmitter, never a real pressure. In firmware, with integers only:
+
+   ```c
+   /* pressure in mbar from the raw code; 745 = 4 mA, 3724 = 20 mA */
+   int32_t mbar = ((int32_t)code - 745) * 6000 / (3724 - 745);
+   if (code < 700) fault = 1;   /* loop open */
+   ```
+   ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: A Hall effect current sensor on a pump motor
+
+An ACS712-05B current sensor measures a 12 V pump motor. It runs on 5 V: its output is 2.5 V at 0 A and changes by 185 mV per ampere. A divider of 10 kΩ over 20 kΩ scales the output to the 3.3 V ADC. The motor draws 2.4 A.
+
+```text
+  ACS712 OUT ──[10k]──┬──► PA4
+   5 V supply         │
+                    [20k]
+                      │
+                     GND
+```
+
+**Given:**
+- ACS712-05B: 2.5 V at 0 A, 185 mV/A, range plus or minus 5 A
+- Divider: 10 kΩ on top, 20 kΩ below
+- ADC: 12 bits, 3.3 V, 4096 steps
+
+**Find:** the voltage at PA4 at 0 A, the sensitivity at PA4, the current for one ADC step, the ADC code at 2.4 A, and the voltage at PA4 at plus 5 A.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider ratio.**
+
+   $$k = \frac{20}{10 + 20} = 0.667$$ ✅
+
+2. **Zero current at PA4.**
+
+   $$V_0 = 2.5 \times 0.667 = 1.667\ \text{V}$$ ✅
+
+3. **Sensitivity at PA4.**
+
+   $$S = 185 \times 0.667 = 123.3\ \text{mV/A}$$ ✅
+
+4. **Current for one step.**
+
+   $$\frac{0.806\ \text{mV}}{123.3\ \text{mV/A}} = 6.53\ \text{mA}$$ ✅
+
+5. **Code at 2.4 A.**
+
+   $$V = 1.667 + 2.4 \times 0.1233 = 1.963\ \text{V}, \qquad \text{code} = 1.963 \times \frac{4096}{3.3} = 2436$$ ✅
+
+6. **Voltage at plus 5 A.**
+
+   $$V = 1.667 + 5 \times 0.1233 = 2.283\ \text{V}$$ ✅
+
+7. **Answer and check.** <span data-check="1.667" data-unit="V" data-label="Voltage at 0 A" /> <span data-check="123.3" data-unit="mV/A" data-label="Sensitivity at PA4" /> <span data-check="6.53" data-unit="mA" data-label="Current for one step" /> <span data-check="2436" data-tol="2" data-label="Code at 2.4 A" /> <span data-check="2.283" data-unit="V" data-label="Voltage at plus 5 A" /> The full range, 1.05 to 2.28 V, stays inside 0 to 3.3 V, so PA4 is safe even at the sensor limit. The firmware should measure the zero code with the motor off (about 2069) and subtract that, because the zero of a Hall sensor drifts by tens of millivolts. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: Mains hum on a long sensor cable
+
+A temperature probe gives about 1.2 V on a cable that runs beside a 50 Hz motor supply. The cable picks up 0.15 V peak of hum. The firmware reads 49 times a second. A technician then fits an RC filter of 100 kΩ and 1 µF at the ADC pin.
+
+```text
+  probe ──[100k]──┬──► ADC pin
+  (cable)         │
+                [1 uF]
+                  │
+                 GND
+```
+
+**Given:**
+- Hum: 0.15 V peak at 50 Hz
+- Sampling: 49 readings a second
+- Filter: R = 100 kΩ, C = 1 µF, one pole: gain $1/\sqrt{1 + (f/f_c)^2}$
+- ADC step: 0.806 mV
+
+**Find:** the frequency the hum appears at in the readings without the filter, the corner frequency of the filter, the hum left after it, that hum in ADC steps, and the time the filter takes to reach 99 percent of a step change.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Alias frequency.** Sampled at 49 per second, the 50 Hz hum moves 1 Hz of phase between readings, so it shows as a slow wave:
+
+   $$f_a = 50 - 49 = 1\ \text{Hz}$$ ✅
+
+2. **Corner frequency.**
+
+   $$f_c = \frac{1}{2\pi \times 100{,}000 \times 1 \times 10^{-6}} = 1.59\ \text{Hz}$$ ✅
+
+3. **Hum left.**
+
+   $$\frac{0.15}{\sqrt{1 + (50 / 1.59)^2}} = 4.77\ \text{mV}$$ ✅
+
+4. **In ADC steps.**
+
+   $$\frac{4.77}{0.806} = 5.9\ \text{steps}$$ ✅
+
+5. **Settling time.** $\tau = RC = 0.1$ s, and 99 percent takes $\tau \ln 100$:
+
+   $$t_{99} = 0.1 \times 4.61 = 0.46\ \text{s}$$ ✅
+
+6. **Answer and check.** <span data-check="1" data-unit="Hz" data-tol="0" data-label="Alias frequency" /> <span data-check="1.59" data-unit="Hz" data-label="Corner frequency" /> <span data-check="4.77" data-unit="mV" data-label="Hum left" /> <span data-check="5.9" data-tol="0.3" data-label="Hum in ADC steps" /> <span data-check="0.46" data-unit="s" data-label="Time to 99 percent" /> Without the filter the readings wander by 0.3 V once a second, which looks like a real temperature swing. The filter cuts the hum about 31 times and a temperature still settles in half a second. On the sensor signal bench, start from "Probe on a long cable beside a motor" to see the 1 Hz wave, then choose "The same probe with an RC filter" and read the hum left after the filter. 100 kΩ is a high source resistance, so give this channel the longest sampling time, 239.5 cycles. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: Scan time for four channels
+
+A pump monitor scans four channels with DMA: the current sensor, the pressure, the motor temperature and the supply voltage. The ADC clock is 12 MHz. The designer wants to know how fast each channel is sampled at two sampling times, and whether 239.5 cycles is fast enough to see a motor current ripple at 1 kHz.
+
+```text
+ ┌─────┬─────┬─────┬─────┐┌─────┬───
+ │ CH4 │ CH0 │ CH1 │ CH5 ││ CH4 │
+ └─────┴─────┴─────┴─────┘└─────┴───
+ |<---- one scan ------->|
+```
+
+**Given:**
+- ADC clock: 12 MHz
+- Conversion: sampling time plus 12.5 cycles
+- Sampling times: 239.5 cycles, or 28.5 cycles
+- Four channels in each scan, DMA in circular mode
+
+**Find:** the time per channel and the rate of each channel at 239.5 cycles, the same rate at 28.5 cycles, and the samples per period of the 1 kHz ripple at 239.5 cycles.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One channel at 239.5 cycles.**
+
+   $$t = \frac{239.5 + 12.5}{12 \times 10^6} = 21.0\ \mu\text{s}$$ ✅
+
+2. **Rate of each channel.** A scan is four conversions, 84 µs:
+
+   $$f = \frac{1}{4 \times 21.0\ \mu\text{s}} = 11{,}905\ \text{Hz}$$ ✅
+
+3. **At 28.5 cycles.**
+
+   $$t = \frac{41}{12 \times 10^6} = 3.42\ \mu\text{s}, \qquad f = \frac{1}{4 \times 3.42\ \mu\text{s}} = 73{,}171\ \text{Hz}$$ ✅
+
+4. **Samples per ripple period.**
+
+   $$\frac{11{,}905}{1000} = 11.9$$ ✅
+
+5. **Answer and check.** <span data-check="21.0" data-unit="µs" data-label="Time per channel" /> <span data-check="11905" data-unit="Hz" data-label="Rate at 239.5 cycles" /> <span data-check="73171" data-unit="Hz" data-label="Rate at 28.5 cycles" /> <span data-check="11.9" data-label="Samples per ripple period" /> About 12 samples in each ripple period is enough to see its size, so 239.5 cycles works and also accepts the high source resistance of the dividers. The short time would need a buffer on every channel with a high source resistance. The DMA fills the buffer far faster than the main loop reads it, so average a block of readings rather than read one value. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
