@@ -1346,6 +1346,239 @@ The access bits say which key may read and which may write each block of the sec
 
 **ESD protection.** A reader at a door is touched by everyone. Add TVS diodes on the SPI lines and the antenna connections if the public can reach it.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems use RFID on machines and doors: what fits on a MIFARE Classic tool tag, checking a UID, the bytes the STM32 sends to the RC522, a tag that passes the reader on a conveyor, and an access list in flash that must not wear out.
+
+### Problem 1: What fits on a tool tag
+
+A tool crib puts a MIFARE Classic 1K tag on each torque wrench and stores its calibration record on the tag. The firmware needs the block numbers it may use and a test that keeps it away from the sector trailers.
+
+```text
+ sector s, block b  ──►  block 4s + b
+ block 3 of every sector: trailer
+ sector 0, block 0: UID
+```
+
+**Given:**
+- 16 sectors, 4 blocks each, 16 bytes a block
+- Block 3 of each sector is the trailer; block 0 of sector 0 holds the UID
+
+**Find:** the data bytes on the tag that are not trailers, the bytes free for records once block 0 is also left out, the card block number of sector 5 block 2, the trailer block of sector 9, and a C test for a trailer block.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Data bytes outside the trailers.**
+
+   $$16 \times 3 \times 16 = 768\ \text{bytes}$$ ✅
+
+2. **Free for records.**
+
+   $$768 - 16 = 752\ \text{bytes}$$ ✅
+
+3. **Sector 5, block 2.**
+
+   $$4 \times 5 + 2 = 22$$ ✅
+
+4. **Trailer of sector 9.**
+
+   $$4 \times 9 + 3 = 39$$ ✅
+
+5. **The test.**
+
+   ```c
+   static inline int is_trailer(uint8_t block) { return (block % 4) == 3; }
+   /* refuse to write a trailer or block 0 */
+   if (is_trailer(block) || block == 0) return MI_ERR;
+   ```
+   ✅
+
+6. **Answer and check.** <span data-check="768" data-unit="bytes" data-tol="0" data-label="Data bytes outside the trailers" /> <span data-check="752" data-unit="bytes" data-tol="0" data-label="Free for records" /> <span data-check="22" data-tol="0" data-label="Block of sector 5, block 2" /> <span data-check="39" data-tol="0" data-label="Trailer of sector 9" /> 25 percent of the card is keys and access bits. A calibration record of 48 bytes fits in the three data blocks of one sector, so the tag can hold 15 records plus the two free blocks of sector 0. Since the keys are weak, keep only what a copy cannot misuse on the tag, and keep the true record in a database. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Checking a UID before trusting it
+
+During anti-collision a card returns 4 UID bytes and a check byte, the BCC, which is the XOR of the four. A door controller reads the UID 0x93, 0xE2, 0x1A, 0x5C and stores each card as one 32-bit number, first byte most significant.
+
+```text
+ byte:  UID0  UID1  UID2  UID3  BCC
+        0x93  0xE2  0x1A  0x5C  ?
+```
+
+**Given:**
+- UID: 0x93, 0xE2, 0x1A, 0x5C
+- BCC = UID0 XOR UID1 XOR UID2 XOR UID3
+
+**Find:** the BCC that a good read carries, and the 32-bit number stored for this card in decimal.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **XOR step by step.**
+
+   0x93 XOR 0xE2 = 0x71; 0x71 XOR 0x1A = 0x6B; 0x6B XOR 0x5C = 0x37. ✅
+
+2. **BCC.** 0x37 = 55. A read whose fifth byte is not 0x37 is damaged and must be dropped. ✅
+
+3. **32-bit number.**
+
+   $$\text{0x93E21A5C} = 2{,}481{,}068{,}636$$ ✅
+
+4. **In code.**
+
+   ```c
+   uint8_t bcc = uid[0] ^ uid[1] ^ uid[2] ^ uid[3];
+   if (bcc != uid[4]) return MI_ERR;         /* damaged read */
+   uint32_t id = (uint32_t)uid[0] << 24 | (uint32_t)uid[1] << 16
+               | (uint32_t)uid[2] << 8  | uid[3];
+   ```
+   ✅
+
+5. **Answer and check.** <span data-check="55" data-tol="0" data-label="BCC (decimal, 0x37)" /> <span data-check="2481068636" data-tol="0" data-label="Stored 32-bit number" /> The cast to `uint32_t` before the shift matters: `uid[0] << 24` on its own is done in a signed int, and 0x93 shifted 24 places overflows it. A BCC catches one wrong bit, not a copied card: anyone can buy a card that reports this UID with a correct BCC. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: The bytes sent to the RC522
+
+The RC522 address byte holds the register address in bits 6 to 1, bit 0 at 0, and bit 7 at 1 for a read. The driver writes CommandReg (0x01), reads FIFOLevelReg (0x0A), and writes BitFramingReg (0x0D). The SPI1 clock is 72 MHz with dividers 2 to 256, and the MFRC522 accepts up to 10 MHz.
+
+```text
+ bit:   7    6..1      0
+       R/W  address   always 0
+```
+
+**Given:**
+- Addresses: CommandReg 0x01, FIFOLevelReg 0x0A, BitFramingReg 0x0D
+- Read: bit 7 set; write: bit 7 clear
+- Each register access is 2 bytes on SPI
+- Reading 18 bytes from FIFODataReg takes 18 register reads
+
+**Find:** the address byte to write CommandReg, to read FIFOLevelReg, and to write BitFramingReg (in decimal), the SPI clock, and the time to read the 18 FIFO bytes.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Write CommandReg.** $\text{0x01} \ll 1 = \text{0x02} = 2$. ✅
+
+2. **Read FIFOLevelReg.** $(\text{0x0A} \ll 1) \,|\, \text{0x80} = \text{0x14} \,|\, \text{0x80} = \text{0x94} = 148$. ✅
+
+3. **Write BitFramingReg.** $\text{0x0D} \ll 1 = \text{0x1A} = 26$. ✅
+
+4. **SPI clock.** $72 / 4 = 18$ MHz is too fast; $72 / 8 = 9$ MHz fits. ✅
+
+5. **Time for 18 FIFO bytes.**
+
+   $$t = \frac{18 \times 2 \times 8}{9 \times 10^6} = 32\ \mu\text{s}$$ ✅
+
+6. **Answer and check.** <span data-check="2" data-tol="0" data-label="Write CommandReg (0x02)" /> <span data-check="148" data-tol="0" data-label="Read FIFOLevelReg (0x94)" /> <span data-check="26" data-tol="0" data-label="Write BitFramingReg (0x1A)" /> <span data-check="9" data-unit="MHz" data-tol="0" data-label="SPI clock" /> <span data-check="32" data-unit="µs" data-label="Time for 18 FIFO bytes" /> The same rule gives the lesson's 0x28 and 0xA8 for TxControlReg (0x14). The SPI part is fast; the radio exchange with the card, at about 106 kbit/s, takes far longer. A driver that forgets the shift writes to the wrong register with no error at all. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: A tag that passes on a conveyor
+
+Pallets on a conveyor carry MIFARE tags. The RC522 reads a tag only within about 4 cm, and the pallets move at 0.5 m/s. The card answers at $f_c / 128$, where $f_c = 13.56$ MHz. A full read (request, anti-collision, select and halt) takes about 5 ms. The first firmware polls the reader every 100 ms.
+
+```text
+ reader field
+  ┌────┐
+──┤4 cm├──► pallet at 0.5 m/s
+  └────┘
+ polls: ▲ every 100 ms
+```
+
+**Given:**
+- Read range: 4 cm; speed 0.5 m/s
+- Data rate: 13.56 MHz / 128
+- UID answer: 5 bytes, each sent as 9 bits (8 data and a parity bit)
+- One full read: 5 ms; the firmware wants at least two tries per tag
+
+**Find:** the time a tag is in the field, the data rate, the time of the UID answer, and the longest poll interval that gives two full tries.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Time in the field.**
+
+   $$t = \frac{0.04}{0.5} = 80\ \text{ms}$$ ✅
+
+2. **Data rate.**
+
+   $$\frac{13{,}560{,}000}{128} = 105{,}938\ \text{bit/s}$$ ✅
+
+3. **UID answer.**
+
+   $$\frac{5 \times 9}{105{,}938} = 425\ \mu\text{s}$$ ✅
+
+4. **Longest poll interval.** Two polls that each finish inside 80 ms: the second must start by $80 - 5 = 75$ ms after the tag enters, and the first may start up to one interval late, so
+
+   $$2T \leq 75\ \text{ms} \quad \Rightarrow \quad T \leq 37.5\ \text{ms}$$ ✅
+
+5. **Answer and check.** <span data-check="80" data-unit="ms" data-label="Time in the field" /> <span data-check="105938" data-unit="bit/s" data-label="Data rate" /> <span data-check="425" data-unit="µs" data-label="UID answer" /> <span data-check="37.5" data-unit="ms" data-label="Longest poll interval" /> At 100 ms a tag can pass between two polls and be missed. Polling every 30 ms gives at least two tries. The read range of 4 cm also changes with the angle of the tag and with metal near it, so test with the real pallets and keep a margin. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: An access list that must not wear out the flash
+
+A production line has a door that 20 card changes a day go through (cards added or removed). The list of UIDs is kept in one 1 KB page of the STM32F103 flash, which survives about 10,000 erase cycles. Design A erases the page and writes the whole list at every change. Design B appends each change as a 4-byte record and erases the page only when it is full, after copying the current list to a fresh start.
+
+```text
+ page, 1024 bytes
+ ┌────┬────┬────┬────┬──── ─ ─┐
+ │rec │rec │rec │rec │ free   │
+ └────┴────┴────┴────┴──── ─ ─┘
+  4 bytes each
+```
+
+**Given:**
+- Flash page: 1024 bytes, about 10,000 erase cycles
+- Changes: 20 a day
+- Design B: 4-byte records; ignore the space the copied list takes
+
+**Find:** the life of design A in days, the records one page holds in design B, and the life of design B in years.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Design A.** One erase per change:
+
+   $$\frac{10{,}000}{20} = 500\ \text{days}$$ ✅
+
+2. **Records a page.**
+
+   $$\frac{1024}{4} = 256$$ ✅
+
+3. **Design B.** One erase per 256 changes:
+
+   $$\frac{10{,}000 \times 256}{20 \times 365} = 351\ \text{years}$$ ✅
+
+4. **Answer and check.** <span data-check="500" data-unit="days" data-tol="0" data-label="Life of design A" /> <span data-check="256" data-tol="0" data-label="Records a page" /> <span data-check="351" data-unit="years" data-label="Life of design B" /> Design A fails in under a year and a half on a busy door; design B outlasts the door. Write each record with a checksum, and keep two pages so that a power cut during an erase leaves one good copy. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
