@@ -669,6 +669,249 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 
 **Soft start.** The ramp in this project limits the starting current. In a product, run the ramp from a timer interrupt, so that the acceleration stays the same when the main loop is busy.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems set timer registers for real actuators: a servo that turns a damper, a silent cooling fan, a solenoid valve held open on less current, a geared wheel motor on PWM, and a flow meter read by input capture. The timer clock is 72 MHz and the timers are 16 bits, so PSC and ARR must each fit in 0 to 65,535. Problems 2 and 3 can be checked on the [PWM drive bench](/learn/simulators/pwm-drive/), and Problem 4 on the [DC motor and gearbox bench](/learn/simulators/dc-motor-gearbox/).
+
+### Problem 1: A servo that sets an air damper
+
+An SG90 servo turns the air damper of a drying cabinet. The damper is closed at 30° and fully open at 120°. TIM2 runs as in this lesson: PSC = 71, ARR = 19999, and the pulse is $500 + \text{angle} \times 2000 / 180$ µs.
+
+```text
+  ┌─┐                    ┌─┐
+ ─┘ └────────────────────┘ └──
+  pulse 0.5 to 2.5 ms
+  |<------ 20 ms ------->|
+```
+
+**Given:**
+- Timer clock: 72 MHz; PSC = 71; ARR = 19999
+- Pulse: 500 µs at 0°, 2500 µs at 180°
+- Damper: closed at 30°, open at 120°
+
+**Find:** the counter clock, the CCR values for closed and open, the angle for one count, and the ARR that a 50 Hz period would need with PSC = 0.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Counter clock.**
+
+   $$f = \frac{72\ \text{MHz}}{71 + 1} = 1\ \text{MHz}, \quad \text{one count} = 1\ \mu\text{s}$$ ✅
+
+2. **CCR for closed, 30°.**
+
+   $$CCR = 500 + \frac{30 \times 2000}{180} = 833$$ ✅
+
+3. **CCR for open, 120°.**
+
+   $$CCR = 500 + \frac{120 \times 2000}{180} = 1833$$ ✅
+
+4. **Angle for one count.**
+
+   $$\frac{180°}{2000} = 0.09°\ \text{per count}$$ ✅
+
+5. **Without the prescaler.**
+
+   $$ARR + 1 = \frac{72{,}000{,}000}{50} = 1{,}440{,}000$$
+
+   That is 22 times more than a 16-bit register holds, so the prescaler is required. ✅
+
+6. **Answer and check.** <span data-check="1" data-unit="MHz" data-tol="0" data-label="Counter clock" /> <span data-check="833" data-tol="1" data-label="CCR for closed" /> <span data-check="1833" data-tol="1" data-label="CCR for open" /> <span data-check="0.09" data-unit="°" data-tol="0.001" data-label="Angle for one count" /> <span data-check="1439999" data-tol="1" data-label="ARR with PSC = 0" /> The damper moves through 1000 counts, finer than the servo itself can follow. In code: `__HAL_TIM_SET_COMPARE(&htim2, TIM_CHANNEL_1, 833);` for closed. Check: 833 µs is between 0.5 and 2.5 ms, nearer the 0° end, as 30° should be. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: A silent PWM for a cabinet fan
+
+A 12 V fan cools an electrical cabinet. At 1 kHz the fan whines, so the firmware moves its PWM to 20 kHz, above hearing. TIM3 uses no prescaler. The fan should run at 35 percent duty.
+
+**Given:**
+- Timer clock: 72 MHz; PSC = 0
+- PWM frequency: 20 kHz; duty 35 percent
+- Compare with the lesson's motor PWM: 1 kHz with a 1 MHz counter clock
+
+**Find:** the ARR for 20 kHz, the number of duty steps, the CCR for 35 percent, the duty steps the lesson's 1 kHz setting has, and the ARR that a 25 kHz fan PWM would need.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ARR for 20 kHz.**
+
+   $$ARR + 1 = \frac{72{,}000{,}000}{20{,}000} = 3600 \quad \Rightarrow \quad ARR = 3599$$ ✅
+
+2. **Duty steps.** The count runs through 3600 values, so the duty can be set in 3600 steps. ✅
+
+3. **CCR for 35 percent.**
+
+   $$CCR = 0.35 \times 3600 = 1260$$ ✅
+
+4. **The lesson's 1 kHz setting.** With a 1 MHz counter clock, $ARR + 1 = 1{,}000{,}000 / 1000 = 1000$, so it has 1000 duty steps. ✅
+
+5. **For 25 kHz.**
+
+   $$ARR + 1 = \frac{72{,}000{,}000}{25{,}000} = 2880 \quad \Rightarrow \quad ARR = 2879$$ ✅
+
+6. **Answer and check.** <span data-check="3599" data-tol="0" data-label="ARR for 20 kHz" /> <span data-check="3600" data-tol="0" data-label="Duty steps" /> <span data-check="1260" data-tol="0" data-label="CCR for 35 percent" /> <span data-check="1000" data-tol="0" data-label="Duty steps at 1 kHz" /> <span data-check="2879" data-tol="0" data-label="ARR for 25 kHz" /> The faster PWM has more duty steps, not fewer, because PSC = 0 uses the full 72 MHz. On the PWM drive bench, choose the STM32 timer at 72 MHz and 20 kHz: the duty steps read 3600, and the fan is beyond hearing. The cost is heat: the switch now has 20 times as many edges each second, so it needs a gate driver, not a bare pin. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Holding a solenoid valve open on less current
+
+A 24 V solenoid valve on a washing line has a 12 Ω coil with an inductance of 60 mH. It needs the full current to pull in, but only about 40 percent of it to stay open. The firmware applies 100 percent for 100 ms, then PWM at 4 kHz and 40 percent duty. A MOSFET switches the coil and a flyback diode carries the current while the MOSFET is off.
+
+```text
+  +24 V ──┬──────┐
+          │      │
+       [coil]   ─▲─ diode
+       12R 60mH  │
+          ├──────┘
+          │
+  PWM ── MOSFET ── GND
+```
+
+**Given:**
+- Coil: 12 Ω, 60 mH, 24 V supply
+- Hold PWM: 4 kHz, 40 percent duty
+- Timer clock: 72 MHz, PSC = 0
+
+**Find:** the pull-in current, the average hold current, the coil time constant, the coil heat at full current and while holding, and ARR and CCR for the hold PWM.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Pull-in current.**
+
+   $$I = \frac{24}{12} = 2.0\ \text{A}$$ ✅
+
+2. **Hold current.** The coil averages the PWM, so it sees 40 percent of 24 V:
+
+   $$I_{hold} = 0.40 \times 2.0 = 0.80\ \text{A}$$ ✅
+
+3. **Time constant.**
+
+   $$\tau = \frac{L}{R} = \frac{0.060}{12} = 5.0\ \text{ms}$$
+
+   The PWM period is 0.25 ms, 20 times shorter, so the current hardly changes inside one period. ✅
+
+4. **Coil heat.**
+
+   $$P_{full} = 2.0^2 \times 12 = 48\ \text{W}, \qquad P_{hold} = 0.80^2 \times 12 = 7.7\ \text{W}$$ ✅
+
+5. **Timer values.**
+
+   $$ARR + 1 = \frac{72{,}000{,}000}{4000} = 18{,}000 \Rightarrow ARR = 17{,}999, \qquad CCR = 0.40 \times 18{,}000 = 7200$$ ✅
+
+6. **Answer and check.** <span data-check="2.0" data-unit="A" data-label="Pull-in current" /> <span data-check="0.80" data-unit="A" data-label="Hold current" /> <span data-check="5.0" data-unit="ms" data-label="Time constant" /> <span data-check="48" data-unit="W" data-label="Heat at full current" /> <span data-check="7.7" data-unit="W" data-label="Heat while holding" /> <span data-check="17999" data-tol="0" data-label="ARR" /> <span data-check="7200" data-tol="0" data-label="CCR" /> The coil runs six times cooler while it holds. 100 ms is 20 time constants, so the current has reached 2 A before the PWM starts. On the PWM drive bench, start from "Valve held open at reduced current": the average current is 0.80 A and the ripple is about 24 mA, three percent of the average. Without the flyback diode the current could not continue while the MOSFET is off, and the PWM would not hold it. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: Half the PWM is not half the speed
+
+A small robot cart has a 12 V micro motor with a 100:1 spur gearbox (three stages, 72.9 percent efficient). The motor has a winding resistance of 20 Ω and a back EMF constant of 0.00713 V·s/rad. With the cart's load, the motor draws 0.136 A at any voltage, because the current is set by the torque. A MOSFET driver applies the PWM, so the motor sees duty × 12 V on average.
+
+```text
+  12 V PWM ──► motor ──► gearbox ──► wheel
+               20 Ω       100:1
+               0.136 A
+```
+
+**Given:**
+- Motor: $R = 20$ Ω, $K_e = 0.00713$ V·s/rad
+- Current under this load: 0.136 A
+- Gearbox: 100:1
+- PWM: 100 percent, then 50 percent, of 12 V
+
+**Find:** the output speed at 100 percent and at 50 percent duty, and the smallest duty at which the wheel turns at all.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Voltage lost in the winding.**
+
+   $$I R = 0.136 \times 20 = 2.72\ \text{V}$$ ✅
+
+2. **Speed at 100 percent.**
+
+   $$\omega = \frac{12 - 2.72}{0.00713} = 1301\ \text{rad/s} = 12{,}424\ \text{rpm}, \quad \text{wheel: } 124\ \text{rpm}$$ ✅
+
+3. **Speed at 50 percent.** The motor sees 6 V:
+
+   $$\omega = \frac{6 - 2.72}{0.00713} = 459\ \text{rad/s} = 4388\ \text{rpm}, \quad \text{wheel: } 43.9\ \text{rpm}$$ ✅
+
+4. **Smallest duty that moves the wheel.** The voltage must be larger than the 2.72 V lost in the winding:
+
+   $$D = \frac{2.72}{12} = 22.7\ \%$$ ✅
+
+5. **Answer and check.** <span data-check="124" data-unit="rpm" data-label="Wheel speed at 100 percent" /> <span data-check="43.9" data-unit="rpm" data-label="Wheel speed at 50 percent" /> <span data-check="22.7" data-unit="%" data-label="Smallest duty that moves it" /> Half the duty gives about a third of the speed, because the winding takes the same 2.72 V at both voltages. A speed set by duty alone changes with the load. To hold a speed, measure it with an encoder and correct the duty in a control loop. On the DC motor and gearbox bench, start from "Robot wheel", read the output speed at 12 V, then set the supply to 6 V. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: Reading a flow meter by input capture
+
+A Hall effect flow meter on a cooling water line gives a pulse frequency of 7.5 Hz for each L/min. Its output goes to PB6, TIM4 channel 1, set as in this lesson: input capture on the rising edge, PSC = 71, ARR = 65535. Two captures in a row are 16,667 counts apart.
+
+```text
+  pulses  ┌┐        ┌┐        ┌┐
+ ─────────┘└────────┘└────────┘└──
+          ▲ CCR1    ▲ CCR1
+          |<-16667->|  counts
+```
+
+**Given:**
+- Meter: $f = 7.5 \times Q$ (f in Hz, Q in L/min)
+- Counter: 1 µs a count, 16 bits
+- Capture difference: 16,667 counts
+
+**Find:** the pulse frequency, the flow, the lowest frequency the 16-bit counter can measure without counting overflows, the lowest flow that gives, and that lowest flow if PSC is changed to 719.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Frequency.**
+
+   $$f = \frac{1{,}000{,}000}{16{,}667} = 60.0\ \text{Hz}$$ ✅
+
+2. **Flow.**
+
+   $$Q = \frac{60.0}{7.5} = 8.00\ \text{L/min}$$ ✅
+
+3. **Lowest frequency.** A period longer than 65,536 counts wraps the counter:
+
+   $$f_{min} = \frac{1{,}000{,}000}{65{,}536} = 15.3\ \text{Hz}$$ ✅
+
+4. **Lowest flow.**
+
+   $$Q_{min} = \frac{15.3}{7.5} = 2.03\ \text{L/min}$$ ✅
+
+5. **With PSC = 719.** One count is 10 µs:
+
+   $$f_{min} = \frac{100{,}000}{65{,}536} = 1.53\ \text{Hz}, \qquad Q_{min} = 0.20\ \text{L/min}$$ ✅
+
+6. **Answer and check.** <span data-check="60.0" data-unit="Hz" data-label="Pulse frequency" /> <span data-check="8.00" data-unit="L/min" data-label="Flow" /> <span data-check="15.3" data-unit="Hz" data-label="Lowest frequency" /> <span data-check="2.03" data-unit="L/min" data-label="Lowest flow" /> <span data-check="0.20" data-unit="L/min" data-tol="0.01" data-label="Lowest flow with PSC = 719" /> A flow that falls below 2 L/min would read as a wrong, higher number at PSC = 71, which is exactly the fault a cooling alarm must not have. At PSC = 719 the 60 Hz reading becomes 1667 counts, still a resolution of 0.06 percent. Use unsigned 16-bit subtraction, `(uint16_t)(now - last)`, and one wrap between captures is handled for free. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
