@@ -765,6 +765,235 @@ The ST7735 datasheet allows a write clock up to 15.15 MHz, but most 1.8" modules
 
 **Supply capacitor.** Put a 100 uF capacitor across the power pins of the SD module. A writing card draws short current pulses that can pull the supply down and cause SPI errors.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems share one SPI bus between a display, an SD card and a vibration sensor on a machine monitor: the clock dividers, the time a screen takes, how long a card lasts, an ADXL345 read in SPI mode 3, and a buffer that survives a slow card. SPI1 runs from the 72 MHz APB2 clock, and its divider is a power of two from 2 to 256.
+
+### Problem 1: Choosing the SPI clock dividers
+
+The bus of this lesson serves an SD card and an ST7735 display. A card must be started at no more than 400 kHz. The ST7735 datasheet gives a shortest write clock period of 66 ns. A second board puts the same devices on SPI2, which runs from the 36 MHz APB1 clock.
+
+```text
+ SPI1 72 MHz ──► ÷ 2, 4, 8 ... 256 ──► SCK
+ SPI2 36 MHz ──► ÷ 2, 4, 8 ... 256 ──► SCK
+```
+
+**Given:**
+- SPI1 clock: 72 MHz; SPI2 clock: 36 MHz
+- Dividers: 2, 4, 8, 16, 32, 64, 128, 256
+- SD start: at most 400 kHz; ST7735: clock period at least 66 ns
+
+**Find:** the start clock on SPI1 and its divider, the start divider on SPI2, the highest clock the ST7735 datasheet allows, and the SPI1 clock you get with the fastest divider that stays inside it.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Start on SPI1.** $72 / 128 = 562$ kHz is too fast, so the divider is 256:
+
+   $$f = \frac{72\ \text{MHz}}{256} = 281\ \text{kHz}$$ ✅
+
+2. **Start on SPI2.** $36 / 64 = 562$ kHz is too fast; $36 / 128 = 281$ kHz is the first that fits, so the divider is 128. ✅
+
+3. **ST7735 limit.**
+
+   $$f_{max} = \frac{1}{66\ \text{ns}} = 15.2\ \text{MHz}$$ ✅
+
+4. **Fastest divider inside it.** $72 / 4 = 18$ MHz is above 15.2 MHz; $72 / 8$ is the first that fits:
+
+   $$f = 9\ \text{MHz}$$ ✅
+
+5. **Answer and check.** <span data-check="281" data-unit="kHz" data-label="Start clock on SPI1" /> <span data-check="256" data-tol="0" data-label="SPI1 start divider" /> <span data-check="128" data-tol="0" data-label="SPI2 start divider" /> <span data-check="15.2" data-unit="MHz" data-label="ST7735 limit" /> <span data-check="9" data-unit="MHz" data-tol="0" data-label="SPI1 clock inside the limit" /> The lesson's 18 MHz runs above the ST7735 datasheet. Most modules work there on a short breadboard, but a product with long wires should use 9 MHz, or test 18 MHz across temperature. The same divider gives half the clock on SPI2, because APB1 is half of APB2. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: How long the screen takes, and one color
+
+The ST7735 has 128 x 160 pixels in RGB565, 2 bytes a pixel. The logger redraws the whole screen when the view changes, and only the chart area, 128 x 100 pixels, every sample. A warning bar must be drawn in orange, red 255, green 165, blue 0. RGB565 keeps the top 5 bits of red, the top 6 of green and the top 5 of blue.
+
+**Given:**
+- Screen: 128 x 160 pixels, 2 bytes each
+- Chart area: 128 x 100 pixels
+- SPI clock: 18 MHz, or 9 MHz from Problem 1; ignore gaps between bytes
+- Orange: (255, 165, 0)
+
+**Find:** the bytes in a full screen, the time for a full screen at 18 MHz and at 9 MHz, the time for the chart area at 18 MHz, and the RGB565 value of orange.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bytes in a full screen.**
+
+   $$128 \times 160 \times 2 = 40{,}960\ \text{bytes}$$ ✅
+
+2. **Full screen at 18 MHz and 9 MHz.**
+
+   $$t = \frac{40{,}960 \times 8}{18 \times 10^6} = 18.2\ \text{ms}, \qquad t = \frac{327{,}680}{9 \times 10^6} = 36.4\ \text{ms}$$ ✅
+
+3. **Chart area at 18 MHz.**
+
+   $$t = \frac{128 \times 100 \times 2 \times 8}{18 \times 10^6} = 11.4\ \text{ms}$$ ✅
+
+4. **Orange in RGB565.** $255 \gg 3 = 31$, $165 \gg 2 = 41$, $0 \gg 3 = 0$:
+
+   $$(31 \ll 11) \,|\, (41 \ll 5) \,|\, 0 = 63{,}488 + 1312 = 64{,}800 = \text{0xFD20}$$ ✅
+
+5. **Answer and check.** <span data-check="40960" data-tol="0" data-label="Bytes in a full screen" /> <span data-check="18.2" data-unit="ms" data-label="Full screen at 18 MHz" /> <span data-check="36.4" data-unit="ms" data-label="Full screen at 9 MHz" /> <span data-check="11.4" data-unit="ms" data-label="Chart area at 18 MHz" /> <span data-check="64800" data-tol="0" data-label="Orange in RGB565 (decimal)" /> With a 100 ms sample interval the chart redraw takes 11 percent of the time, and the full screen at 9 MHz still fits. The HAL adds gaps between bytes, so measure the real time with a pin toggled around the transfer. In code:
+
+   ```c
+   #define RGB565(r, g, b) (((r) >> 3) << 11 | ((g) >> 2) << 5 | ((b) >> 3))
+   uint16_t orange = RGB565(255, 165, 0);   /* 0xFD20 */
+   ```
+   ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: How long an SD card lasts for a logger
+
+The logger writes one CSV line ten times a second, such as `1234,123456,2048,1.650` followed by a carriage return and a line feed: 24 bytes. The card is 8 GB. FatFS writes to the card in blocks of 512 bytes.
+
+**Given:**
+- Line: 24 bytes; 10 lines a second
+- Card: 8 GB = $8 \times 10^9$ bytes
+- Block: 512 bytes
+
+**Find:** the bytes written each day, the days until the card is full, and the time between block writes.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bytes a day.**
+
+   $$24 \times 10 \times 86{,}400 = 20{,}736{,}000\ \text{bytes} = 20.7\ \text{MB}$$ ✅
+
+2. **Days to fill the card.**
+
+   $$\frac{8 \times 10^9}{20.7 \times 10^6} = 386\ \text{days}$$ ✅
+
+3. **Time between block writes.**
+
+   $$\frac{512}{24 \times 10} = 2.13\ \text{s}$$ ✅
+
+4. **Answer and check.** <span data-check="20.7" data-unit="MB" data-label="Bytes a day" /> <span data-check="386" data-unit="days" data-label="Days to fill the card" /> <span data-check="2.13" data-unit="s" data-label="Time between block writes" /> A year of data fits. If the power fails, up to the last 2 seconds of data can be lost, plus whatever the file table has not recorded. Call `f_sync()` once a minute: it costs a few writes of the table and caps the loss at one minute without wearing the card fast. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: Reading an ADXL345 in SPI mode 3
+
+A vibration monitor adds an ADXL345 accelerometer to the bus. It uses SPI mode 3 (clock idle high, data read on the rising edge) and a clock of at most 5 MHz. To read, the first byte holds the register address with bit 7 set (read) and bit 6 set (several bytes). The six data bytes start at register 0x32, low byte first. In full resolution one count is 3.9 mg. The firmware reads X = minus 128 and Z = 256 counts.
+
+```text
+ CS   ‾‾‾‾|________________________|‾‾‾
+ SCK  ‾‾‾‾‾‾|_|‾|_|‾ ... ‾|_|‾‾‾‾‾‾‾‾‾‾
+ MOSI     first byte, then 6 x 0x00
+ MISO     ignore, then X0 X1 Y0 Y1 Z0 Z1
+```
+
+**Given:**
+- SPI1: 72 MHz, dividers 2 to 256; ADXL345 at most 5 MHz
+- First byte: 0x32 with bits 7 and 6 set; then 6 data bytes
+- Scale: 3.9 mg a count
+- Output data rate: 3200 samples a second
+
+**Find:** the divider and the SPI clock, the first byte, the X and Z acceleration in g, the time one read takes, and the share of time the bus is busy at 3200 reads a second.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider.** $72 / 8 = 9$ MHz is too fast, so use 16:
+
+   $$f = \frac{72}{16} = 4.5\ \text{MHz}$$ ✅
+
+2. **First byte.**
+
+   $$\text{0x32} \,|\, \text{0x80} \,|\, \text{0x40} = \text{0xF2} = 242$$ ✅
+
+3. **Acceleration.**
+
+   $$a_x = -128 \times 3.9\ \text{mg} = -0.499\ g, \qquad a_z = 256 \times 3.9\ \text{mg} = 0.998\ g$$ ✅
+
+4. **Time for one read.** 7 bytes, 56 clocks:
+
+   $$t = \frac{56}{4.5 \times 10^6} = 12.4\ \mu\text{s}$$ ✅
+
+5. **Bus share at 3200 reads a second.**
+
+   $$12.4\ \mu\text{s} \times 3200 = 0.040 = 4.0\ \%$$ ✅
+
+6. **Answer and check.** <span data-check="16" data-tol="0" data-label="Divider" /> <span data-check="4.5" data-unit="MHz" data-label="SPI clock" /> <span data-check="242" data-tol="0" data-label="First byte (decimal, 0xF2)" /> <span data-check="-0.499" data-unit="g" data-label="X acceleration" /> <span data-check="0.998" data-unit="g" data-label="Z acceleration" /> <span data-check="12.4" data-unit="µs" data-label="Time for one read" /> <span data-check="4.0" data-unit="%" data-label="Bus share" /> Z near 1 g is gravity, so the sensor lies flat. The display and the card use mode 0, so the firmware must change CPOL and CPHA, and the divider, before it pulls the ADXL345 chip select low:
+
+   ```c
+   hspi1.Instance->CR1 &= ~SPI_CR1_SPE;
+   hspi1.Instance->CR1 = (hspi1.Instance->CR1 & ~SPI_CR1_BR)
+                       | SPI_BAUDRATEPRESCALER_16 | SPI_CR1_CPOL | SPI_CR1_CPHA;
+   hspi1.Instance->CR1 |= SPI_CR1_SPE;
+   uint8_t tx[7] = { 0xF2 }, rx[7];
+   HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_RESET);
+   HAL_SPI_TransmitReceive(&hspi1, tx, rx, 7, 2);
+   HAL_GPIO_WritePin(ACC_CS_GPIO_Port, ACC_CS_Pin, GPIO_PIN_SET);
+   int16_t x = (int16_t)(rx[2] << 8 | rx[1]);
+   ```
+   ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: A buffer for a slow SD card
+
+The vibration monitor of Problem 4 logs two channels at 1000 samples a second, 2 bytes a sample, in binary. An SD card may stay busy for up to 250 ms while it writes a block, and the samples keep coming. The firmware fills one RAM buffer while the other is written to the card.
+
+```text
+ sensor ──► ┌──────────┐    ┌─────────┐
+            │ buffer A ├───►│ SD card │
+            ├──────────┤    └─────────┘
+            │ buffer B │ fills while A
+            └──────────┘ is written
+```
+
+**Given:**
+- Data rate: 2 channels x 1000 samples a second x 2 bytes
+- Longest card busy time: 250 ms
+- Block size: 512 bytes; Blue Pill RAM: 20 KB
+
+**Find:** the data rate, the bytes that arrive during the longest busy time, and the smallest buffer size, in whole 512-byte blocks, that holds them.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Data rate.**
+
+   $$2 \times 1000 \times 2 = 4000\ \text{bytes/s}$$ ✅
+
+2. **Bytes during a busy time.**
+
+   $$4000 \times 0.250 = 1000\ \text{bytes}$$ ✅
+
+3. **Buffer size.** Two blocks, 1024 bytes, is the smallest whole number of blocks above 1000. With two such buffers the firmware uses 2048 bytes of RAM. ✅
+
+4. **Answer and check.** <span data-check="4000" data-unit="bytes/s" data-tol="0" data-label="Data rate" /> <span data-check="1000" data-unit="bytes" data-tol="0" data-label="Bytes during a busy time" /> <span data-check="1024" data-unit="bytes" data-tol="0" data-label="Buffer size" /> 2 KB is a tenth of the RAM, which is affordable. Each buffer fills in 256 ms, longer than the worst busy time, so a write always ends before the other buffer is full. Fill the buffers from a timer interrupt or DMA, never from the main loop that waits on the card. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
