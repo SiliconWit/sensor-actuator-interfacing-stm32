@@ -39,7 +39,7 @@ A data logger that reads an analog value through the ADC (a potentiometer stands
 |-----------|-------|
 | Board | Blue Pill (STM32F103C8T6) |
 | SPI peripheral | SPI1 (shared bus for TFT and SD card) |
-| SPI clock | 18 MHz for TFT, 4.5 MHz for SD card |
+| SPI clock | 18 MHz for TFT on the bench (above the ST7735's 15.15 MHz limit; use 9 MHz in a product), 4.5 MHz for SD card |
 | TFT display | ST7735 1.8" 128x160, RGB565 color |
 | SD card | microSD via SPI adapter module |
 | ADC input | PA0 (potentiometer, 12-bit) |
@@ -448,7 +448,7 @@ static void spi_set_fast(void) {
 }
 
 static void spi_set_display(void) {
-    /* 72 MHz / 4 = 18 MHz (fast for TFT) */
+    /* 72 MHz / 4 = 18 MHz: above the ST7735 datasheet limit, fine on the bench; use SPI_BAUDRATEPRESCALER_8 (9 MHz) in a product */
     hspi1.Instance->CR1 &= ~SPI_CR1_SPE;
     hspi1.Instance->CR1 &= ~SPI_CR1_BR;
     hspi1.Instance->CR1 |= SPI_BAUDRATEPRESCALER_4;
