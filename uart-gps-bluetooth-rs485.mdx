@@ -745,6 +745,250 @@ uint8_t nmea_verify_checksum(const char *sentence) {
 
 Add `if (!nmea_verify_checksum(sentence)) return;` as the first line of `parse_rmc` and `parse_gga`. Test it first on the two example sentences near the top of the NMEA section: their checksums, 4D and 61, are correct, so both must pass; change one digit of the position and the check must fail.
 
+## Engineering problems
+
+<InArticleAd />
+
+The problems are serial links on remote equipment: the baud register of the STM32, a GPS position from a pump station, a faster GPS that a 9600 baud line cannot carry, a terminated and biased RS-485 bus, and the time a master needs to poll eight field nodes. USART1 runs from the 72 MHz APB2 clock; USART2 and USART3 run from the 36 MHz APB1 clock.
+
+### Problem 1: The baud rate register
+
+On the STM32F103 the baud rate is set by $\text{USARTDIV} = f_{CK} / (16 \times \text{baud})$. The BRR register holds the whole part of USARTDIV in bits 15 to 4 and the fraction, in sixteenths, in bits 3 to 0. The GPS on USART1 runs at 9600 baud, and a debug port on USART2 at 115200 baud.
+
+**Given:**
+- USART1 clock: 72 MHz; 9600 baud
+- USART2 clock: 36 MHz; 115200 baud
+- Fraction: rounded to the nearest sixteenth (HAL rounds 8.5 down to 8)
+
+**Find:** USARTDIV and BRR for USART1, USARTDIV and BRR for USART2, the real baud rate of USART2, and its error in percent.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **USART1.**
+
+   $$\text{USARTDIV} = \frac{72{,}000{,}000}{16 \times 9600} = 468.75$$
+
+   Whole part 468 = 0x1D4, fraction $0.75 \times 16 = 12$ = 0xC, so BRR = 0x1D4C = 7500. ✅
+
+2. **USART2.**
+
+   $$\text{USARTDIV} = \frac{36{,}000{,}000}{16 \times 115{,}200} = 19.53$$
+
+   Whole part 19 = 0x13, fraction $0.53125 \times 16 = 8.5$, taken as 8, so BRR = 0x138 = 312. ✅
+
+3. **Real rate of USART2.**
+
+   $$\text{baud} = \frac{36{,}000{,}000}{16 \times (19 + 8/16)} = 115{,}385$$ ✅
+
+4. **Error.**
+
+   $$\frac{115{,}385 - 115{,}200}{115{,}200} = +0.16\ \%$$ ✅
+
+5. **Answer and check.** <span data-check="468.75" data-label="USARTDIV for USART1" /> <span data-check="7500" data-tol="0" data-label="BRR for USART1 (decimal, 0x1D4C)" /> <span data-check="19.53" data-label="USARTDIV for USART2" /> <span data-check="312" data-tol="0" data-label="BRR for USART2 (decimal, 0x138)" /> <span data-check="115385" data-unit="baud" data-tol="20" data-label="Real rate of USART2" /> <span data-check="0.16" data-unit="%" data-tol="0.02" data-label="Error" /> 9600 is exact. 0.16 percent is far inside the roughly 2 percent a UART link can accept, because the receiver resamples at every start bit and a frame is only 10 bits long. CubeMX computes the same BRR when you type the baud rate. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: A GPS position from a pump station
+
+A borehole pump station reports its position. The NEO-6M sends this sentence:
+
+```text
+$GPRMC,083015.00,A,0117.2345,S,
+03649.1234,E,000.0,000.0,301126,,,A*40
+```
+
+The sentence is one line, split here to fit. The checksum is the XOR of every character between `$` and `*`, written as two hex digits.
+
+**Given:**
+- Latitude field: 0117.2345, S (format ddmm.mmmm)
+- Longitude field: 03649.1234, E (format dddmm.mmmm)
+- One minute of latitude: 1852 m on the ground
+
+**Find:** the latitude and longitude in signed decimal degrees, the ground distance of the last digit of the latitude field (0.0001 minute), and a C function that checks the checksum.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Latitude.** Two digits of degrees, the rest minutes; south is negative:
+
+   $$-\left(1 + \frac{17.2345}{60}\right) = -1.287242^\circ$$ ✅
+
+2. **Longitude.** Three digits of degrees; east is positive:
+
+   $$36 + \frac{49.1234}{60} = 36.818723^\circ$$ ✅
+
+3. **Last digit on the ground.**
+
+   $$0.0001 \times 1852\ \text{m} = 0.19\ \text{m}$$ ✅
+
+4. **Checksum function.**
+
+   ```c
+   /* returns 1 if the sentence "$...*hh" has a correct checksum */
+   int nmea_checksum_ok(const char *s) {
+       uint8_t x = 0;
+       if (*s++ != '$') return 0;
+       while (*s && *s != '*') x ^= (uint8_t)*s++;
+       if (*s != '*') return 0;
+       return x == (uint8_t)strtol(s + 1, NULL, 16);
+   }
+   ```
+
+   For the sentence above the XOR is 0x40, which matches `*40`. ✅
+
+5. **Answer and check.** <span data-check="-1.287242" data-unit="°" data-tol="0.000002" data-label="Latitude" /> <span data-check="36.818723" data-unit="°" data-tol="0.000002" data-label="Longitude" /> <span data-check="0.19" data-unit="m" data-tol="0.01" data-label="Distance of the last digit" /> The field resolves 0.19 m, finer than the 2.5 m the receiver can really give, so the last digit is noise. Reject a sentence whose checksum fails, and also one whose status field is V instead of A: it has no fix. A float holds about 7 significant digits, so 36.818723 is at its limit; use `double` for positions you compare. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: A faster GPS on a 9600 baud line
+
+A tracker on a delivery truck needs the position five times a second. Each update from the NEO-6M is a burst of about 450 bytes. The UART is 8N1, so a byte is 10 bits on the wire. The main loop can block for up to 300 ms while it writes to an SD card.
+
+```text
+ GPS ──► USART1 RX ──► DMA ──► ring buffer
+         8N1           circular   ? bytes
+```
+
+**Given:**
+- Burst: 450 bytes per update
+- Updates: 1 per second now, 5 per second wanted
+- Baud rates: 9600 or 38400; 10 bits a byte
+- Longest block of the main loop: 300 ms
+
+**Find:** the time one burst takes at 9600 baud, the bytes per second at 5 updates, the share of a 38400 baud line that uses, and the bytes that arrive while the loop blocks.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One burst at 9600.** The line carries 960 bytes a second:
+
+   $$t = \frac{450}{960} = 0.469\ \text{s}$$ ✅
+
+2. **Bytes per second at 5 updates.**
+
+   $$5 \times 450 = 2250\ \text{bytes/s}$$
+
+   That is more than the 960 a second that 9600 baud can carry, so the baud rate must rise first. ✅
+
+3. **Share of 38400 baud.** The line carries 3840 bytes a second:
+
+   $$\frac{2250}{3840} = 58.6\ \%$$ ✅
+
+4. **Bytes during the block.**
+
+   $$2250 \times 0.300 = 675\ \text{bytes}$$ ✅
+
+5. **Answer and check.** <span data-check="0.469" data-unit="s" data-label="One burst at 9600 baud" /> <span data-check="2250" data-unit="bytes/s" data-tol="0" data-label="Bytes per second at 5 updates" /> <span data-check="58.6" data-unit="%" data-label="Share of 38400 baud" /> <span data-check="675" data-unit="bytes" data-tol="0" data-label="Bytes during the block" /> The lesson's 512-byte buffer would be overrun during a 300 ms block; 1024 bytes holds it with margin. Change the GPS baud rate with a UBX command first, then change USART1 to match, or the two sides lose each other. Turning off the sentences you do not use (GSV is the longest) also cuts the bytes a lot. ✅
+
+</Steps>
+
+</details>
+
+### Problem 4: Terminating and biasing an RS-485 bus
+
+A water utility links pump stations on one RS-485 pair, 1200 m long. There is a 120 Ω terminator at each end. When no node drives the bus, both wires float, and the receivers may read noise as data. So one node adds bias resistors: 560 Ω from A to +5 V and 560 Ω from B to GND. A receiver needs at least 200 mV between A and B to read a clean idle level. The driver gives at least 1.5 V across the load.
+
+```text
+ +5 V ─[560]─┬─── A ───────┬───
+             │             │
+           [120]         [120]
+             │             │
+ GND ─[560]──┴─── B ───────┴───
+```
+
+**Given:**
+- Terminators: 120 Ω at each end
+- Bias: 560 Ω to +5 V on A, 560 Ω to GND on B
+- Receiver threshold: 200 mV; driver output at least 1.5 V
+- Signal speed in the cable: about 0.66 of the speed of light
+
+**Find:** the load of the two terminators, the driver current at 1.5 V, the idle voltage between A and B, and the time an edge takes to cross the cable compared with a bit at 9600 baud.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Terminator load.** The two 120 Ω are in parallel across the pair:
+
+   $$R = \frac{120}{2} = 60\ \Omega$$ ✅
+
+2. **Driver current.**
+
+   $$I = \frac{1.5}{60} = 25\ \text{mA}$$ ✅
+
+3. **Idle voltage.** The bias makes a divider of 560, 60 and 560 Ω across 5 V:
+
+   $$V_{AB} = 5 \times \frac{60}{560 + 60 + 560} = 0.254\ \text{V}$$ ✅
+
+4. **Time across the cable.**
+
+   $$t = \frac{1200}{0.66 \times 3 \times 10^8} = 6.06\ \mu\text{s}, \qquad \text{one bit} = \frac{1}{9600} = 104\ \mu\text{s}$$ ✅
+
+5. **Answer and check.** <span data-check="60" data-unit="Ω" data-label="Terminator load" /> <span data-check="25" data-unit="mA" data-label="Driver current" /> <span data-check="0.254" data-unit="V" data-label="Idle voltage A to B" /> <span data-check="6.06" data-unit="µs" data-label="Time across the cable" /> 0.254 V is above the 200 mV threshold, so an idle bus reads as a steady 1 and no false start bits appear. The edge crosses the cable in 6 percent of a bit, so at 9600 baud reflections settle long before the receiver samples. At 1 Mbaud a bit is 1 µs, and the terminators would be essential. Fit the bias at one node only; a second set lowers the load and wastes current. ✅
+
+</Steps>
+
+</details>
+
+### Problem 5: Polling eight field nodes
+
+The master at the control room polls eight pump stations in turn on the RS-485 bus at 9600 baud, 8N1. Each request is 8 bytes and each reply is 34 bytes. Each station needs 5 ms to read its request and turn its driver on. The first firmware drops DE as soon as `HAL_UART_Transmit()` returns, which happens when the last byte has entered the shift register.
+
+```text
+ DE    ┌──────────┐
+      ─┘          └──────────── TC wait
+ TX     ║byte║byte║last║
+                     ↑ DE low too early
+```
+
+**Given:**
+- 9600 baud, 10 bits a byte
+- Request 8 bytes, reply 34 bytes, 5 ms turnaround per station
+- 8 stations
+
+**Find:** the time of one byte, the time of one reply, the time of one full poll of a station, and the time to poll all eight. Say what is lost when DE drops too early.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **One byte.**
+
+   $$t = \frac{10}{9600} = 1.04\ \text{ms}$$ ✅
+
+2. **One reply.**
+
+   $$34 \times 1.04 = 35.4\ \text{ms}$$ ✅
+
+3. **One station.**
+
+   $$(8 + 34) \times 1.04\ \text{ms} + 5\ \text{ms} = 43.75 + 5 = 48.75\ \text{ms}$$ ✅
+
+4. **All eight.**
+
+   $$8 \times 48.75 = 390\ \text{ms}$$ ✅
+
+5. **DE too early.** When `HAL_UART_Transmit()` returns, the last byte is still in the shift register: its 1.04 ms of bits have not left. Dropping DE then cuts that byte, often the ETX or the checksum, and the station rejects the whole request. Wait for the TC flag, as this lesson does. ✅
+
+6. **Answer and check.** <span data-check="1.04" data-unit="ms" data-label="One byte" /> <span data-check="35.4" data-unit="ms" data-label="One reply" /> <span data-check="48.75" data-unit="ms" data-label="One station" /> <span data-check="390" data-unit="ms" data-label="All eight stations" /> Every station is read about 2.5 times a second, plenty for tank levels and pump states. A station that does not answer must cost a timeout of only a few byte times, say 20 ms, or one dead station slows the whole cycle. ✅
+
+</Steps>
+
+</details>
+
 <SensorActuatorInterfacingStm32Comments />
 
 
