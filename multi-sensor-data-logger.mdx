@@ -1224,6 +1224,108 @@ On a battery, switch off what is not in use. The BME280 can sleep between readin
 **Reliability:** Add a self-test at startup that checks each part (BME280 chip ID, OLED answer, SD card mount) and shows faults on the OLED before the main loop starts. Store a fault log in the backup registers of the STM32 so that you can study failures in the field.
 </Card>
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on the station in the field: the millisecond tick as its only clock, a battery life from a duty cycle with Stop mode, and a solar panel and battery that keep the station running through dull days.
+
+### Problem 1: The tick counter as the clock of a greenhouse logger
+
+The station stamps each CSV line with `HAL_GetTick()`, a 32-bit count of milliseconds since start. The greenhouse owner wants to match the log with the time of day for a month. The tick comes from the 8 MHz crystal; an RTC on a 32.768 kHz crystal is the other choice.
+
+**Given:**
+- Tick: 32 bits, 1 ms a count
+- Assume an error of 50 ppm for the 8 MHz crystal and 20 ppm for the 32.768 kHz crystal
+- 1 ppm is one part in a million; a day is 86,400 s
+
+**Find:** the days until the tick count wraps, the drift a day and in 30 days with the 8 MHz crystal, and the same with the 32.768 kHz crystal.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Wrap.**
+
+   $$\frac{2^{32}\ \text{ms}}{1000 \times 86{,}400} = 49.7\ \text{days}$$ ✅
+
+2. **8 MHz crystal.** $50 \times 10^{-6} \times 86{,}400 = 4.32$ s a day, and 129.6 s in 30 days. ✅
+
+3. **32.768 kHz crystal.** $20 \times 10^{-6} \times 86{,}400 = 1.73$ s a day, and 51.8 s in 30 days. ✅
+
+4. **Answer and check.** <span data-check="49.7" data-unit="days" data-label="Days until the tick wraps" /> <span data-check="4.32" data-unit="s" data-label="Drift a day, 8 MHz" /> <span data-check="129.6" data-unit="s" data-label="Drift in 30 days, 8 MHz" /> <span data-check="1.73" data-unit="s" data-label="Drift a day, 32.768 kHz" /> <span data-check="51.8" data-unit="s" data-label="Drift in 30 days, 32.768 kHz" /> A drift of 2 minutes a month is fine for a greenhouse, but the tick has two worse faults: it wraps after 49.7 days, and every reset or power cut sets it to zero. Check: use the RTC with a backup cell, set it once from the phone or a GPS, and write the date and time on each line. Then a reset no longer breaks the record. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: The station on a battery with Stop mode
+
+The station runs all the time at about 50 mA, so a 2000 mAh battery lasts 40 hours. A second firmware turns off the OLED and the HC-05, wakes from Stop mode once a minute, reads the BME280, writes one line to the SD card and sleeps again.
+
+**Given:**
+- Battery: 2000 mAh
+- Awake: 0.25 s at 45 mA, once every 60 s
+- Asleep: STM32 in Stop mode 20 µA, BME280 asleep 1 µA; OLED and HC-05 off
+- Always on, for comparison: 50 mA
+
+**Find:** the average current, the part of it used awake and asleep, the hours and days on the battery, and the gain over always on.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Average current.**
+
+   $$\bar I = \frac{45 \times 0.25 + 0.021 \times 59.75}{60} = 0.208\ \text{mA}$$ ✅
+
+2. **Awake and asleep.** Awake: $45 \times 0.25 / 60 = 187.5\ \mu\text{A}$. Asleep: $20.9\ \mu\text{A}$. ✅
+
+3. **Battery life.** $2000 / 0.208 = 9596$ hours, which is 400 days. ✅
+
+4. **Gain.** $9596 / 40 = 240$ times longer than always on. ✅
+
+5. **Answer and check.** <span data-check="0.208" data-unit="mA" data-label="Average current" /> <span data-check="187.5" data-unit="µA" data-label="Awake part" /> <span data-check="20.9" data-unit="µA" data-label="Asleep part" /> <span data-check="9596" data-unit="h" data-label="Hours on the battery" /> <span data-check="400" data-unit="days" data-label="Days on the battery" /> <span data-check="240" data-unit="" data-label="Gain over always on" /> The station now runs about 400 days instead of 40 hours. Check: 90 percent of the current is used in the quarter second awake, so a shorter wake time helps most; batch several lines and write the SD card less often. Self-discharge of the battery will shorten the real life, so plan for less than a year. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: A solar panel for the station at a field site
+
+A farmer wants the always-on station, with its display and Bluetooth, at a field site with no mains. It runs from a 3.7 V lithium battery charged by a small solar panel.
+
+**Given:**
+- Station: 50 mA average, all day, from 3.7 V
+- Assume 4.5 peak sun hours a day (hours of full sun that give the same energy)
+- Assume 65 percent of the panel's energy reaches the battery (charger, battery and panel losses)
+- The battery must carry the station for 3 days without sun, using only 80 percent of its capacity
+
+**Find:** the energy the station uses a day, the smallest panel power, the charge for 3 days, and the battery capacity to fit.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Energy a day.**
+
+   $$E = 0.050 \times 24 \times 3.7 = 4.44\ \text{Wh}$$ ✅
+
+2. **Panel power.**
+
+   $$P = \frac{4.44}{4.5 \times 0.65} = 1.52\ \text{W}$$ ✅
+
+3. **Charge for 3 days.** $50 \times 24 \times 3 = 3600$ mAh. ✅
+
+4. **Battery capacity.** $3600 / 0.8 = 4500$ mAh. ✅
+
+5. **Answer and check.** <span data-check="4.44" data-unit="Wh" data-label="Energy a day" /> <span data-check="1.52" data-unit="W" data-label="Smallest panel" /> <span data-check="3600" data-unit="mAh" data-label="Charge for 3 days" /> <span data-check="4500" data-unit="mAh" data-label="Battery capacity" /> A panel of at least 1.52 W and a battery of 4500 mAh keep the station running; choose a 5 W panel to cover dust, shade and short winter days. Check: with the Stop mode firmware the same station needs 240 times less energy, and a very small panel is enough. The time the station stays awake, not its sensors, decides the size of the power system. ✅
+
+</Steps>
+
+</details>
+
 ## Course Summary
 
 <InArticleAd />
