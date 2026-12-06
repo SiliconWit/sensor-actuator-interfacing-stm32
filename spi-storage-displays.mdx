@@ -765,6 +765,112 @@ The ST7735 datasheet allows a write clock up to 15.15 MHz, but most 1.8" modules
 
 **Supply capacitor.** Put a 100 uF capacitor across the power pins of the SD module. A writing card draws short current pulses that can pull the supply down and cause SPI errors.
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real machine: the SPI divider that keeps a device inside its clock limit, the time a transfer takes at a given clock, and the space and time of a log on SPI storage. SPI1 runs from the 72 MHz APB2 clock, with a divider that is a power of two from 2 to 256.
+
+### Problem 1: A thermocouple on a bakery oven
+
+A bakery oven is watched by a K-type thermocouple through a MAX31855 converter on SPI1, beside the display. The MAX31855 only sends: each read clocks out one 32-bit word. The firmware reads the word 0x19301980.
+
+**Given:**
+- MAX31855: SCK at most 5 MHz
+- Word: bits 31 to 18 hold the thermocouple temperature, a signed 14-bit number in steps of 0.25 °C; bits 15 to 4 hold the chip's own temperature, a signed 12-bit number in steps of 0.0625 °C; bit 16 is 1 on a fault
+- Word read: 0x19301980
+
+**Find:** the divider and the SCK, the time to read one word, the oven temperature, the chip temperature, and the fault bit.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider.** $72 / 8 = 9$ MHz is above 5 MHz; $72 / 16 = 4.5$ MHz is the first that fits. ✅
+
+2. **Read time.**
+
+   $$t = \frac{32}{4.5\ \text{MHz}} = 7.11\ \mu\text{s}$$ ✅
+
+3. **Oven temperature.** Shift right by 18: $\text{0x19301980} \gg 18 = 1612$, a positive number. $1612 \times 0.25 = 403.0$ °C. ✅
+
+4. **Chip temperature and fault.** Bits 15 to 4 give 408, and $408 \times 0.0625 = 25.5$ °C. Bit 16 is 0, so there is no fault. ✅
+
+5. **Answer and check.** <span data-check="16" data-unit="" data-tol="0" data-label="Divider" /> <span data-check="4.5" data-unit="MHz" data-label="SCK" /> <span data-check="7.11" data-unit="µs" data-label="Read time" /> <span data-check="403.0" data-unit="°C" data-label="Oven temperature" /> <span data-check="25.5" data-unit="°C" data-label="Chip temperature" /> <span data-check="0" data-unit="" data-tol="0" data-label="Fault bit" /> The oven is at 403 °C, and the converter itself sits at 25.5 °C. Check: switch the divider to 16 before each read and back to the display's divider after it, as this lesson does for the SD card. Test bit 16 before you trust the temperature, because a broken thermocouple wire must not look like a cold oven. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Updating only the reading on a pump panel
+
+A pump panel shows a large flow reading on the ST7735 display. The reading sits in a field 60 pixels wide and 20 pixels high. The firmware can redraw the whole screen, or set a window around the field and send only its pixels.
+
+**Given:**
+- Display: 128 × 160 pixels, RGB565 (2 bytes a pixel)
+- SPI clock: 9 MHz, inside the ST7735 limit; ignore gaps between bytes
+- Field: 60 × 20 pixels
+- Window setup: column command and 4 bytes, row command and 4 bytes, write command: 11 bytes
+
+**Find:** the bytes and time of a full screen, the bytes and time of the field, the ratio of the two, the time of the window setup, and the most field updates a second.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Full screen.**
+
+   $$128 \times 160 \times 2 = 40{,}960\ \text{bytes}, \qquad \frac{40{,}960 \times 8}{9\ \text{MHz}} = 36.4\ \text{ms}$$ ✅
+
+2. **Field.**
+
+   $$60 \times 20 \times 2 = 2400\ \text{bytes}, \qquad \frac{2400 \times 8}{9\ \text{MHz}} = 2.13\ \text{ms}$$ ✅
+
+3. **Ratio and setup.** $40{,}960 / 2400 = 17.1$. The 11 setup bytes take $11 \times 8 / 9\ \text{MHz} = 9.8\ \mu\text{s}$. ✅
+
+4. **Most updates a second.** $1 / 2.13\ \text{ms} = 469$. ✅
+
+5. **Answer and check.** <span data-check="40960" data-unit="bytes" data-tol="0" data-label="Full screen bytes" /> <span data-check="36.4" data-unit="ms" data-label="Full screen time" /> <span data-check="2400" data-unit="bytes" data-tol="0" data-label="Field bytes" /> <span data-check="2.13" data-unit="ms" data-label="Field time" /> <span data-check="17.1" data-unit="" data-label="Ratio" /> <span data-check="9.8" data-unit="µs" data-label="Window setup time" /> <span data-check="469" data-unit="" data-label="Most field updates a second" /> Redrawing the field alone is 17 times faster, and the window setup costs almost nothing. Check: a reading that changes a few times a second needs a few milliseconds of bus time, so the SD card and the sensors keep most of the bus. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: A flash chip as the log of a compressor
+
+A compressor monitor logs one 32-byte record every 10 seconds to a W25Q64 SPI flash chip, which holds 8 MB. The chip is written one 256-byte page at a time, so the firmware collects records in RAM and programs a full page.
+
+**Given:**
+- Flash: 8 MB = 8,388,608 bytes; page 256 bytes
+- Record: 32 bytes every 10 s
+- Page program: command and 3 address bytes, then 256 data bytes, at 4.5 MHz
+- Assume a page program time of 0.7 ms inside the chip
+
+**Find:** the records the chip holds, the days to fill it, the records in one page, the time to fill a page, and the time to send and program one page.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Records.** $8{,}388{,}608 / 32 = 262{,}144$ records. ✅
+
+2. **Days to fill.**
+
+   $$\frac{262{,}144 \times 10\ \text{s}}{86{,}400\ \text{s/day}} = 30.3\ \text{days}$$ ✅
+
+3. **One page.** $256 / 32 = 8$ records, filled in $8 \times 10 = 80$ s. ✅
+
+4. **Program one page.**
+
+   $$\frac{(4 + 256) \times 8}{4.5\ \text{MHz}} = 0.462\ \text{ms}, \qquad 0.462 + 0.7 = 1.16\ \text{ms}$$ ✅
+
+5. **Answer and check.** <span data-check="262144" data-unit="" data-tol="0" data-label="Records" /> <span data-check="30.3" data-unit="days" data-label="Days to fill" /> <span data-check="8" data-unit="" data-tol="0" data-label="Records in a page" /> <span data-check="80" data-unit="s" data-label="Time to fill a page" /> <span data-check="1.16" data-unit="ms" data-label="Time to program a page" /> The chip holds a month of records, and the bus is busy about 1 ms every 80 s. Check: after 30 days the firmware must erase the oldest 4 KB sector and write over it, so the log keeps the last month. The records in RAM are lost if the power fails, so up to 80 s of data is at risk; write a smaller part of a page if that matters. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
