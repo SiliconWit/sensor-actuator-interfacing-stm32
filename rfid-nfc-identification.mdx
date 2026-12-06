@@ -1346,6 +1346,107 @@ The access bits say which key may read and which may write each block of the sec
 
 **ESD protection.** A reader at a door is touched by everyone. Add TVS diodes on the SPI lines and the antenna connections if the public can reach it.
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on real doors and machines: the 13.56 MHz antenna circuit that powers the card, the 4-byte UID that a simple system trusts, and the time to authenticate and read the sectors of a MIFARE Classic 1K card.
+
+### Problem 1: Tuning a reader antenna fitted in a steel door frame
+
+A workshop fits its own antenna loop in a door frame, because the RC522's printed antenna sits too far from the card. The loop and a capacitor form a resonant circuit, which must resonate at 13.56 MHz to give the strongest field.
+
+**Given:**
+- Assume a loop inductance of 1.5 µH, measured with the loop in place
+- Resonance: $f = 1 / (2\pi\sqrt{LC})$
+- A fixed 82 pF capacitor plus a small trimmer in parallel
+- Speed of light: $3 \times 10^8$ m/s
+
+**Find:** the capacitance for resonance, the trimmer part of it, the frequency if the capacitance is 10 percent too high, the wavelength at 13.56 MHz, and the distance $\lambda / 2\pi$ inside which the field is a near field.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Capacitance.**
+
+   $$C = \frac{1}{(2\pi f)^2 L} = \frac{1}{(2\pi \times 13.56 \times 10^6)^2 \times 1.5 \times 10^{-6}} = 91.8\ \text{pF}$$ ✅
+
+2. **Trimmer.** $91.8 - 82 = 9.8$ pF. ✅
+
+3. **10 percent too much capacitance.** $C = 1.1 \times 91.8$ pF gives $f = 12.93$ MHz, 0.63 MHz below the carrier. ✅
+
+4. **Wavelength and near field.** $\lambda = 3 \times 10^8 / 13.56 \times 10^6 = 22.1$ m, and $\lambda / 2\pi = 3.52$ m. ✅
+
+5. **Answer and check.** <span data-check="91.8" data-unit="pF" data-label="Capacitance for resonance" /> <span data-check="9.8" data-unit="pF" data-label="Trimmer part" /> <span data-check="12.93" data-unit="MHz" data-label="Frequency with 10 percent more C" /> <span data-check="22.1" data-unit="m" data-label="Wavelength" /> <span data-check="3.52" data-unit="m" data-label="Near field distance" /> The loop needs 91.8 pF; set the trimmer for the longest read range. Check: the card works at 3 to 5 cm, far inside 3.52 m, so the reader and card couple like the windings of a transformer, not like a radio link. Steel near the loop lowers its inductance, so tune it in the frame, not on the bench. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Can two staff cards share a UID?
+
+A factory gives MIFARE Classic cards with 4-byte UIDs to its staff and lets the door open on the UID alone. As the site grows, the manager asks how likely it is that two cards carry the same UID, which would let one person open the other's doors.
+
+**Given:**
+- 4-byte UID: $2^{32}$ values; assume they are random
+- Chance of at least one shared UID among n cards: $p = 1 - e^{-n(n-1)/(2 \times 2^{32})}$
+- Sites of 500, 5000 and 50,000 cards
+- A 7-byte UID has $2^{56}$ values
+
+**Find:** the chance of a shared UID for 500, 5000 and 50,000 cards, and for 5000 cards with 7-byte UIDs.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **500 cards.** $p = 1 - e^{-500 \times 499 / 2^{33}} = 2.90 \times 10^{-5}$. ✅
+
+2. **5000 cards.** $p = 0.0029$, about 0.29 percent. ✅
+
+3. **50,000 cards.** $p = 0.253$, about 25 percent. ✅
+
+4. **7-byte UIDs, 5000 cards.** $p = 1.73 \times 10^{-10}$. ✅
+
+5. **Answer and check.** <span data-check="0.000029" data-unit="" data-tol="0.000001" data-label="Chance, 500 cards" /> <span data-check="0.0029" data-unit="" data-tol="0.0001" data-label="Chance, 5000 cards" /> <span data-check="0.253" data-unit="" data-label="Chance, 50,000 cards" /> <span data-check="0.000000000173" data-unit="" data-tol="0.000000000001" data-label="Chance, 5000 cards with 7-byte UIDs" /> The chance grows with the square of the number of cards: small for one building, one in four for a large group of sites on one list. Check: this is the honest case. A copied card with a chosen UID matches with certainty, and some cheap cards use random or repeated 4-byte values. So treat the UID as a name, not a key; for a real lock, authenticate a sector with a secret key or use cards with real cryptography. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Reading the service record from a pump tag
+
+Each pump at a water works carries a MIFARE Classic 1K tag with its service record. A technician holds a handheld reader to the tag. The firmware authenticates each sector and then reads its data blocks.
+
+**Given:**
+- 16 sectors; sector 0 has 2 data blocks (block 0 holds the UID), sectors 1 to 15 have 3 data blocks each
+- Assume 4 ms to authenticate one sector and 2.5 ms to read one block, measured on this reader
+- Read range: 4 cm
+- A shorter record in 3 sectors: 9 blocks
+
+**Find:** the data blocks and bytes on the card, the time to read them all, the fastest the tag may pass through the 4 cm field during the full read, and the time for the 3-sector record.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Blocks and bytes.** $2 + 15 \times 3 = 47$ blocks, and $47 \times 16 = 752$ bytes. ✅
+
+2. **Full read time.**
+
+   $$t = 16 \times 4 + 47 \times 2.5 = 181.5\ \text{ms}$$ ✅
+
+3. **Fastest pass.** $0.04\ \text{m} / 0.1815\ \text{s} = 0.22$ m/s. ✅
+
+4. **Short record.** $3 \times 4 + 9 \times 2.5 = 34.5$ ms for 144 bytes. ✅
+
+5. **Answer and check.** <span data-check="47" data-unit="blocks" data-tol="0" data-label="Data blocks" /> <span data-check="752" data-unit="bytes" data-tol="0" data-label="Data bytes" /> <span data-check="181.5" data-unit="ms" data-label="Full read time" /> <span data-check="0.22" data-unit="m/s" data-label="Fastest pass" /> <span data-check="34.5" data-unit="ms" data-label="Short record time" /> A full read takes about 0.18 s, so the technician must hold the reader still. Check: the short record reads in 34.5 ms, about five times faster, so keep the last services in a few sectors and the rest on the server. Give a beep only after the last block, so that a tag pulled away early is read again. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
