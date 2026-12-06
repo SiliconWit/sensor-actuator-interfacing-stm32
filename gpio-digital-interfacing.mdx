@@ -744,6 +744,114 @@ On a real site, an object that stays near 20 cm gives readings a few millimetres
 Without a relay module, connect PA3 to an LED through a 330 ohm resistor. The logic is inverted (the LED lights when the relay would be off), but it tests the alarm logic before the relay arrives.
 :::
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real machine: the current of a pull-up resistor, a transistor that switches a load the pin cannot carry, and an input that must accept a 24 V industrial signal. The Blue Pill runs on 3.3 V, and a pin should give no more than about 8 mA.
+
+### Problem 1: A door contact on a battery cold room alarm
+
+A cold room alarm runs on a 1200 mAh battery. It reads a magnetic door contact on PB12 with the internal pull-up on. The first design uses a contact that is closed while the door is shut, so it pulls the pin to GND almost all day. A second design uses a contact that is closed only while the door is open, about 1 hour a day.
+
+**Given:**
+- Internal pull-up: assume 40 kΩ (the datasheet gives 30 to 50 kΩ)
+- Supply: 3.3 V; contact resistance near 0 Ω
+- Design 1: contact closed 24 hours a day; design 2: closed 1 hour a day
+- An external 10 kΩ pull-up, for comparison
+
+**Find:** the current through the pull-up while the contact is closed, the charge a day for each design, the days a 1200 mAh battery could feed the pull-up alone in design 1, and the charge a day with a 10 kΩ pull-up in design 1.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Current while closed.**
+
+   $$I = \frac{3.3}{40{,}000} = 82.5\ \mu\text{A}$$ ✅
+
+2. **Charge a day.** Design 1: $0.0825 \times 24 = 1.98$ mAh. Design 2: $0.0825 \times 1 = 0.0825$ mAh, 24 times less. ✅
+
+3. **Battery for the pull-up alone.** $1200 / 1.98 = 606$ days. ✅
+
+4. **A 10 kΩ pull-up.** $3.3 / 10{,}000 = 0.33$ mA, so $0.33 \times 24 = 7.92$ mAh a day. ✅
+
+5. **Answer and check.** <span data-check="82.5" data-unit="µA" data-label="Pull-up current" /> <span data-check="1.98" data-unit="mAh" data-label="Charge a day, design 1" /> <span data-check="0.0825" data-unit="mAh" data-label="Charge a day, design 2" /> <span data-check="606" data-unit="days" data-label="Battery days, pull-up alone" /> <span data-check="7.92" data-unit="mAh" data-label="Charge a day, 10 kΩ" /> The pull-up alone could empty the battery in under two years in design 1. Check: on a battery device, choose the contact so that the normal state draws no current. A stiffer 10 kΩ pull-up resists noise on a long cable better, but it costs four times more charge, so it suits a device on mains power. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: A MOSFET for a 12 V floodlight in a workshop
+
+A workshop floodlight is a 12 V LED panel that draws 2 A. PA5 switches it through a logic-level N-channel MOSFET on the low side, with a 100 kΩ resistor from gate to GND so that the light stays off while the STM32 starts. Later someone wants to switch a 5 A heater with the same small MOSFET.
+
+**Given:**
+- Load: 12 V, 2 A; later 5 A
+- MOSFET: assume $R_{DS(on)} = 40$ mΩ at a gate voltage of 2.5 V, and 125 °C/W from the junction to the air (small SOT-23 case)
+- Air around the board: 40 °C; assume a junction limit of 150 °C
+- Gate pull-down: 100 kΩ; gate driven at 3.3 V
+
+**Find:** the power in the MOSFET and the junction temperature at 2 A and at 5 A, and the current in the pull-down while the light is on.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Power at 2 A.**
+
+   $$P = I^2 R = 2^2 \times 0.040 = 0.16\ \text{W}$$ ✅
+
+2. **Temperature at 2 A.** The rise is $0.16 \times 125 = 20$ °C, so the junction is at $40 + 20 = 60$ °C. ✅
+
+3. **At 5 A.** $P = 5^2 \times 0.040 = 1.0$ W, a rise of 125 °C, so the junction would reach 165 °C, above the 150 °C limit. ✅
+
+4. **Pull-down current.** $3.3 / 100{,}000 = 33\ \mu\text{A}$, nothing for the pin. ✅
+
+5. **Answer and check.** <span data-check="0.16" data-unit="W" data-label="Power at 2 A" /> <span data-check="60" data-unit="°C" data-label="Junction at 2 A" /> <span data-check="1.0" data-unit="W" data-label="Power at 5 A" /> <span data-check="165" data-unit="°C" data-label="Junction at 5 A" /> <span data-check="33" data-unit="µA" data-label="Pull-down current" /> The floodlight is safe; the heater is not. The power grows with the square of the current, so 2.5 times the current gives 6.25 times the heat. Check: for 5 A, choose a MOSFET with a lower resistance or a larger case with copper area. The gate takes almost no steady current, which is why a 3.3 V pin can switch 24 W. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: A 24 V proximity sensor into a 3.3 V pin
+
+A conveyor has an industrial proximity sensor with a 24 V output. The STM32 must not see 24 V, so the signal goes through an optocoupler: the 24 V drives its LED through a series resistor, and its transistor pulls PB5 low against a 10 kΩ pull-up to 3.3 V.
+
+**Given:**
+- Sensor output: 24 V nominal, from 19.2 V to 30 V on a real plant supply
+- Optocoupler LED: forward voltage 1.2 V; target current 5 mA
+- Assume a current transfer ratio (CTR) of at least 50 percent
+- Output: 10 kΩ to 3.3 V; transistor on at about 0.2 V
+- Common resistor values: 4.7 kΩ
+
+**Find:** the series resistor for 5 mA, the LED current and resistor power with 4.7 kΩ at 24 V, the LED current and resistor power at 30 V, the LED current at 19.2 V, the collector current the optocoupler can sink at 24 V, and the current the pull-up needs.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Series resistor.**
+
+   $$R = \frac{24 - 1.2}{0.005} = 4560\ \Omega$$
+
+   The common value 4.7 kΩ is used. ✅
+
+2. **At 24 V.**
+
+   $$I_F = \frac{24 - 1.2}{4700} = 4.85\ \text{mA}, \qquad P = I_F^2 R = 0.111\ \text{W}$$ ✅
+
+3. **At 30 V and 19.2 V.** At 30 V: $I_F = 6.13$ mA and $P = 0.176$ W, so use a 0.25 W resistor. At 19.2 V: $I_F = 3.83$ mA. ✅
+
+4. **Output side.** At 24 V the transistor can sink at least $0.5 \times 4.85 = 2.43$ mA. The pull-up needs only $(3.3 - 0.2) / 10{,}000 = 0.31$ mA. ✅
+
+5. **Answer and check.** <span data-check="4560" data-unit="Ω" data-label="Series resistor for 5 mA" /> <span data-check="4.85" data-unit="mA" data-label="LED current at 24 V" /> <span data-check="0.111" data-unit="W" data-label="Resistor power at 24 V" /> <span data-check="6.13" data-unit="mA" data-label="LED current at 30 V" /> <span data-check="0.176" data-unit="W" data-label="Resistor power at 30 V" /> <span data-check="3.83" data-unit="mA" data-label="LED current at 19.2 V" /> <span data-check="2.43" data-unit="mA" data-label="Collector current available" /> <span data-check="0.31" data-unit="mA" data-label="Current the pull-up needs" /> A 4.7 kΩ, 0.25 W resistor works over the whole supply range. Check: the optocoupler can sink several times the 0.31 mA the pull-up gives, so PB5 reads a clean low even when the CTR falls with age. No wire joins the 24 V plant to the STM32, so a fault on the plant side does not reach the board. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
