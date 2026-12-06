@@ -745,6 +745,122 @@ uint8_t nmea_verify_checksum(const char *sentence) {
 
 Add `if (!nmea_verify_checksum(sentence)) return;` as the first line of `parse_rmc` and `parse_gga`. Test it first on the two example sentences near the top of the NMEA section: their checksums, 4D and 61, are correct, so both must pass; change one digit of the position and the check must fail.
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on remote equipment: the baud rate error from a clock and a divider, the checksum of a UBX command to the GPS, and an RS-485 cable that also carries the power of a field node.
+
+### Problem 1: A board on its internal clock in a hot pump house
+
+To save the crystal, a second version of the tracker runs from the internal HSI oscillator: SYSCLK is 64 MHz and APB1 is 32 MHz. USART2 must talk to a PC at 115200 baud. The pump house gets hot, and the HSI frequency moves with temperature.
+
+**Given:**
+- USART2 clock: 32 MHz; USARTDIV = clock / (16 × baud); the fraction is rounded to sixteenths
+- Assume an HSI error of up to plus 2.5 percent over temperature, and a crystal error of 50 ppm (0.005 percent)
+- Assume an error of 0.5 percent in the PC adapter
+- Assume the receiver accepts a total error of 3.75 percent (8 data bits, 16 times oversampling, no noise)
+
+**Find:** USARTDIV, the mantissa and fraction, the BRR value, the real baud rate and its error, and the total error on the HSI and on a crystal, adding the sizes as a worst case.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **USARTDIV.**
+
+   $$\frac{32{,}000{,}000}{16 \times 115{,}200} = 17.361$$ ✅
+
+2. **BRR.** Mantissa 17; fraction $0.361 \times 16 = 5.78$, rounded to 6. BRR = $17 \times 16 + 6 = \text{0x116}$. ✅
+
+3. **Real baud rate.**
+
+   $$\frac{32{,}000{,}000}{16 \times 17.375} = 115{,}108\ \text{baud}, \qquad \text{error} = -0.08\ \text{percent}$$ ✅
+
+4. **Total error.** On the HSI: $0.08 + 2.5 + 0.5 = 3.08$ percent. On a crystal: $0.08 + 0.005 + 0.5 = 0.585$ percent. ✅
+
+5. **Answer and check.** <span data-check="17.361" data-unit="" data-label="USARTDIV" /> <span data-check="17" data-unit="" data-tol="0" data-label="Mantissa" /> <span data-check="6" data-unit="" data-tol="0" data-label="Fraction" /> <span data-check="115108" data-unit="baud" data-tol="1" data-label="Real baud rate" /> <span data-check="0.08" data-unit="%" data-label="Divider error" /> <span data-check="3.08" data-unit="%" data-label="Total error on the HSI" /> <span data-check="0.585" data-unit="%" data-label="Total error on a crystal" /> On the HSI the link works, but 3.08 percent uses most of the 3.75 percent margin, and a noisy line or a worse adapter can break it. Check: the divider error is tiny; the clock source decides. A GPS or RS-485 link that must run for years in a hot cabinet should keep the crystal. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: Setting a GPS to 5 updates a second with UBX
+
+A tracker on a fast farm vehicle needs 5 positions a second. The firmware sends the NEO-6M a UBX CFG-RATE command. Its bytes are: sync 0xB5 0x62, class 0x06, ID 0x08, length 0x06 0x00, then the payload 0xC8 0x00 0x01 0x00 0x01 0x00, then two checksum bytes.
+
+**Given:**
+- Checksum: CK_A and CK_B start at 0; for each byte from class to the end of the payload, CK_A = CK_A + byte and CK_B = CK_B + CK_A, both kept to 8 bits
+- Payload: measurement rate (2 bytes, little-endian, in ms), navigation rate (2 bytes), time reference (2 bytes)
+- Line: 9600 baud, 10 bits a byte
+
+**Find:** the measurement rate in ms and the update rate, CK_A and CK_B, the length of the whole command, and the time it takes to send.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Rate.** The first two payload bytes are 0xC8 0x00, little-endian, so 0x00C8 = 200 ms, which is $1000 / 200 = 5$ updates a second. ✅
+
+2. **Checksum.** Run the two sums over the 10 bytes from 0x06 to the last 0x00:
+
+   ```c
+   uint8_t ck_a = 0, ck_b = 0;
+   for (int i = 2; i < 12; i++) {   /* skip the two sync bytes */
+       ck_a += msg[i];
+       ck_b += ck_a;
+   }
+   ```
+
+   The result is CK_A = 0xDE and CK_B = 0x6A. ✅
+
+3. **Length and time.** $2 + 10 + 2 = 14$ bytes, and $14 \times 10 / 9600 = 14.6$ ms. ✅
+
+4. **Answer and check.** <span data-check="200" data-unit="ms" data-tol="0" data-label="Measurement rate" /> <span data-check="5" data-unit="Hz" data-tol="0" data-label="Update rate" /> <span data-check="222" data-unit="" data-tol="0" data-label="CK_A (0xDE)" /> <span data-check="106" data-unit="" data-tol="0" data-label="CK_B (0x6A)" /> <span data-check="14" data-unit="bytes" data-tol="0" data-label="Command length" /> <span data-check="14.6" data-unit="ms" data-label="Send time" /> The command ends with 0xDE 0x6A. Check: a receiver that gets a wrong checksum ignores the command and keeps 1 update a second, so watch for the ACK-ACK reply (class 0x05, ID 0x01). At 5 updates a second the NMEA output no longer fits in 9600 baud, so raise the baud rate first. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Power for a field node down the RS-485 cable
+
+A remote node at a borehole sends readings on an RS-485 pair 800 m long. The same cable has a second pair that carries 24 V from the control room to the node, which draws 60 mA. The node's regulator needs at least 9 V.
+
+**Given:**
+- Power pair: 24 AWG, 84 Ω per km for each wire; current flows out on one wire and back on the other
+- Supply: 24 V; node current 60 mA (treat as steady)
+- Regulator: needs at least 9 V
+- Signal speed in the cable: about 0.66 of the speed of light; bit time at 9600 baud: 104 µs
+
+**Find:** the loop resistance, the voltage drop, the voltage at the node, the power lost in the cable, the longest cable that still gives 9 V, and the time a signal takes to cross 800 m.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Loop resistance.**
+
+   $$R = 0.084\ \Omega/\text{m} \times 800 \times 2 = 134.4\ \Omega$$ ✅
+
+2. **Drop and node voltage.**
+
+   $$\Delta V = 0.060 \times 134.4 = 8.06\ \text{V}, \qquad V_{node} = 24 - 8.06 = 15.94\ \text{V}$$ ✅
+
+3. **Power lost.** $0.060^2 \times 134.4 = 0.484$ W. ✅
+
+4. **Longest cable.**
+
+   $$L = \frac{24 - 9}{0.060 \times 2 \times 0.084} = 1488\ \text{m}$$ ✅
+
+5. **Signal time.** $800 / (0.66 \times 3 \times 10^8) = 4.04\ \mu\text{s}$, about 4 percent of a bit. ✅
+
+6. **Answer and check.** <span data-check="134.4" data-unit="Ω" data-label="Loop resistance" /> <span data-check="8.06" data-unit="V" data-label="Voltage drop" /> <span data-check="15.94" data-unit="V" data-label="Voltage at the node" /> <span data-check="0.484" data-unit="W" data-label="Power lost" /> <span data-check="1488" data-unit="m" data-label="Longest cable" /> <span data-check="4.04" data-unit="µs" data-label="Signal time" /> The node gets 15.94 V, well above 9 V. Check: a switching regulator draws more current as its input voltage falls, so the real limit is shorter than 1488 m; measure the node current at its lowest input. The 4 µs signal time is small beside a 104 µs bit, so at 9600 baud the cable length limits the power, not the data. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
