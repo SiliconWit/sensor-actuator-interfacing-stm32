@@ -443,9 +443,10 @@ static void UART_Print(const char *msg)
 static uint32_t Speed_To_Period(float speed)
 {
     /* The interrupt toggles the STEP pin, so it must fire twice per step:
-       the timer period is half of the step period. */
-    if (speed < 1.0f) return TIMER_FREQ / 2;  /* Extremely slow, cap the period */
-    return (uint32_t)((float)TIMER_FREQ / (2.0f * speed));
+       the timer period is half of the step period. The timer counts ARR + 1
+       ticks per period, so the value for ARR is the tick count minus one. */
+    if (speed < 1.0f) return TIMER_FREQ / 2 - 1;  /* Extremely slow, cap the period */
+    return (uint32_t)((float)TIMER_FREQ / (2.0f * speed)) - 1;
 }
 
 static void Motion_Start(int32_t steps_to_move)
