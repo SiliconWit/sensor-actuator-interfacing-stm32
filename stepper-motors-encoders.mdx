@@ -1008,6 +1008,107 @@ A stepper runs open loop: when it skips a step, the position is wrong and nothin
 
 **Closed-loop upgrade.** This lesson uses open-loop control: nothing measures where the motor really is. Where a missed step is not acceptable, add a linear encoder to the carriage and compare its count with the commanded step count. If they differ, the firmware can stop with a fault or correct the position.
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real machine axis: steps per millimetre and the timer that makes the step rate, a trapezoidal speed ramp, and a 16-bit encoder counter that must be read before it wraps. The step timer counts at 1 MHz and its interrupt toggles STEP, so it fires twice for each step.
+
+### Problem 1: A belt-driven gantry on a cutting table
+
+A cutting table moves its head on a GT2 belt with a 20-tooth pulley, so one motor turn moves the head 40 mm. The motor has 200 full steps a turn and the A4988 uses 1/8 microstepping. The head must travel at 100 mm/s.
+
+**Given:**
+- Belt: 2 mm per tooth, pulley 20 teeth: 40 mm a turn
+- Motor and driver: 200 × 8 = 1600 steps a turn
+- Timer: 1 MHz ticks; the interrupt fires twice a step; ARR = ticks - 1
+- Assume each interrupt takes 1.5 µs of CPU time
+
+**Find:** the steps per mm and the distance of one step, the step rate and the interrupt rate at 100 mm/s, the ticks between interrupts and the ARR, the CPU share, and the motor speed in rpm.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Steps per mm.** $1600 / 40 = 40$ steps/mm, so one step moves the head $1000 / 40 = 25\ \mu\text{m}$. ✅
+
+2. **Rates.** $100 \times 40 = 4000$ steps/s, so the interrupt fires 8000 times a second. ✅
+
+3. **Ticks and ARR.** $1{,}000{,}000 / (2 \times 4000) = 125$ ticks, so ARR = 124. ✅
+
+4. **CPU share and rpm.** $8000 \times 1.5\ \mu\text{s} = 1.2$ percent. The motor turns at $4000 / 1600 \times 60 = 150$ rpm. ✅
+
+5. **Answer and check.** <span data-check="40" data-unit="steps/mm" data-tol="0" data-label="Steps per mm" /> <span data-check="25" data-unit="µm" data-label="Distance of one step" /> <span data-check="4000" data-unit="steps/s" data-tol="0" data-label="Step rate" /> <span data-check="8000" data-unit="Hz" data-tol="0" data-label="Interrupt rate" /> <span data-check="124" data-unit="" data-tol="0" data-label="ARR" /> <span data-check="1.2" data-unit="%" data-label="CPU share" /> <span data-check="150" data-unit="rpm" data-label="Motor speed" /> The head moves 25 µm a step, and 100 mm/s costs the CPU only 1.2 percent. Check: loading 125 instead of 124 makes each interrupt one tick long, and the head runs at 99.2 mm/s, 0.79 percent slow. The lesson's 800 steps/s would move this head at only 20 mm/s, so a gantry needs the faster rate and a motor that keeps its torque at 150 rpm. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: An indexing table on a bottle filler
+
+A bottle filler turns a round table one eighth of a turn (45°) between fillings. A stepper drives the table through a 5:1 gear. The move uses a trapezoidal ramp, and the table then stops for 1.5 s while the bottle fills.
+
+**Given:**
+- Motor and driver: 1600 steps a motor turn; gear 5:1
+- Cruise speed: 4000 steps/s; acceleration and deceleration: 20,000 steps/s²
+- Assume the ramp starts and ends at 0 steps/s
+- Fill time: 1.5 s
+
+**Find:** the steps in one index, the table angle of one step, the ramp time and ramp steps, the cruise steps and time, the time of a move, and the indexes a minute.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Steps in one index.** A table turn is $1600 \times 5 = 8000$ steps, so 45° is 1000 steps and one step is $360 / 8000 = 0.045$°. ✅
+
+2. **Ramp.**
+
+   $$t_r = \frac{4000}{20{,}000} = 0.2\ \text{s}, \qquad s_r = \frac{4000^2}{2 \times 20{,}000} = 400\ \text{steps}$$ ✅
+
+3. **Cruise.** $1000 - 2 \times 400 = 200$ steps, which take $200 / 4000 = 0.05$ s. ✅
+
+4. **Move and rate.** $0.2 + 0.05 + 0.2 = 0.45$ s. With the 1.5 s fill a cycle is 1.95 s, so $60 / 1.95 = 30.8$ indexes a minute. ✅
+
+5. **Answer and check.** <span data-check="1000" data-unit="steps" data-tol="0" data-label="Steps in one index" /> <span data-check="0.045" data-unit="°" data-label="Table angle of one step" /> <span data-check="0.2" data-unit="s" data-label="Ramp time" /> <span data-check="400" data-unit="steps" data-tol="0" data-label="Ramp steps" /> <span data-check="200" data-unit="steps" data-tol="0" data-label="Cruise steps" /> <span data-check="0.45" data-unit="s" data-label="Move time" /> <span data-check="30.8" data-unit="" data-label="Indexes a minute" /> The table makes about 30 indexes a minute, and the fill time, not the move, sets the rate. Check: 200 cruise steps are positive, so the move reaches its cruise speed; a shorter index would give a triangle profile. The gear multiplies the motor torque by 5, which helps the motor start a heavy table without lost steps. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: An encoder on a winch drum
+
+A winch lifts a sampling probe into a water tank. Its motor carries a 600-pulse-per-turn encoder, read by TIM3 in encoder mode with 4x counting, as in this lesson. The motor turns at up to 1500 rpm and drives a 100 mm drum through a 20:1 gear.
+
+**Given:**
+- Encoder: 600 pulses a turn on each channel; 4x counting
+- Motor: up to 1500 rpm; gear 20:1; drum diameter 100 mm
+- Counter: 16 bits, 0 to 65,535, and it wraps
+- Input filter 0x0F: the signal must stay stable for 8 samples at 72 MHz / 32
+
+**Find:** the counts a second at full speed, the time until the counter wraps, the longest interval between reads, the rope travel for one count, the rope speed, the time the filter needs, and the time between count edges.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Counts a second.** $600 \times 4 = 2400$ counts a turn, and $2400 \times 1500 / 60 = 60{,}000$ counts/s. ✅
+
+2. **Wrap time.** $65{,}536 / 60{,}000 = 1.09$ s. A signed 16-bit difference between two reads is correct only while the motor moves less than half the range, so read at least every $32{,}768 / 60{,}000 = 0.546$ s. ✅
+
+3. **Rope per count and speed.**
+
+   $$\frac{\pi \times 100\ \text{mm}}{2400 \times 20} = 0.00654\ \text{mm}, \qquad v = \frac{1500}{60 \times 20} \times \pi \times 0.1 = 0.393\ \text{m/s}$$ ✅
+
+4. **Filter and edges.** The filter needs $8 \times 32 / 72\ \text{MHz} = 3.56\ \mu\text{s}$ of stable signal. At 60,000 counts/s a count edge comes every 16.7 µs. ✅
+
+5. **Answer and check.** <span data-check="60000" data-unit="counts/s" data-tol="0" data-label="Counts a second" /> <span data-check="1.09" data-unit="s" data-label="Wrap time" /> <span data-check="0.546" data-unit="s" data-label="Longest interval between reads" /> <span data-check="0.00654" data-unit="mm" data-label="Rope per count" /> <span data-check="0.393" data-unit="m/s" data-label="Rope speed" /> <span data-check="3.56" data-unit="µs" data-label="Filter time" /> <span data-check="16.7" data-unit="µs" data-label="Time between count edges" /> Reading the counter every 10 ms (600 counts) is far inside the limit, and the firmware adds each signed difference to a 32-bit position. Check: the filter time is well under the 16.7 µs between edges, so the filter removes noise without losing counts. The rope resolution is far finer than the stretch of the rope, so the depth error comes from the rope, not the encoder. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
