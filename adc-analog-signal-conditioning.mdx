@@ -671,6 +671,140 @@ If the ADC values do not change or are wrong, check three things:
 3. VDDA must be connected to 3.3V. Some low-cost boards leave this pin open.
 :::
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real site: a voltage divider that scales a signal into 0 to 3.3 V, an op-amp that raises a small signal, and the sampling time that a source resistance needs. The ADC is 12 bits on 3.3 V, so one step is 0.806 mV, and the ADC clock is 12 MHz.
+
+### Problem 1: A 0 to 10 V level transmitter on a water tank
+
+A water tank at a pump station is 3 m deep. Its level transmitter gives 0 V when the tank is empty and 10 V when it is full. A divider of 22 kΩ on top and 10 kΩ below brings the signal to PA0.
+
+**Given:**
+- Transmitter: 0 to 10 V for 0 to 3 m of water
+- Divider: 22 kΩ on top, 10 kΩ below
+- ADC: 12 bits, 3.3 V, 4096 steps, 0.806 mV a step
+- Present reading: 2150
+
+**Find:** the divider ratio, the voltage at PA0 and the code when the tank is full, the input voltage at which PA0 reaches 3.3 V, the water level for one ADC step, and the level for the reading 2150.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Divider ratio.**
+
+   $$k = \frac{10}{22 + 10} = 0.3125$$ ✅
+
+2. **Full tank.**
+
+   $$V = 10 \times 0.3125 = 3.125\ \text{V}, \qquad \text{code} = \frac{3.125}{3.3} \times 4096 = 3879$$ ✅
+
+3. **Input that reaches 3.3 V.** $3.3 / 0.3125 = 10.56$ V. The transmitter can go a little above 10 V before the ADC stops at 4095. ✅
+
+4. **Level for one step.** One step at the pin is $0.806 / 0.3125 = 2.578$ mV at the transmitter. The full tank is 3879 steps:
+
+   $$\frac{3000\ \text{mm}}{3879} = 0.773\ \text{mm per step}$$ ✅
+
+5. **Level for 2150.**
+
+   $$V_{in} = \frac{2150 \times 0.806\ \text{mV}}{0.3125} = 5.543\ \text{V}, \qquad h = \frac{5.543}{10} \times 3 = 1.663\ \text{m}$$ ✅
+
+6. **Answer and check.** <span data-check="0.3125" data-unit="" data-label="Divider ratio" /> <span data-check="3.125" data-unit="V" data-label="Voltage at PA0, full tank" /> <span data-check="3879" data-unit="" data-tol="1" data-label="Code, full tank" /> <span data-check="10.56" data-unit="V" data-label="Input at 3.3 V" /> <span data-check="0.773" data-unit="mm" data-label="Level for one step" /> <span data-check="1.663" data-unit="m" data-label="Level for 2150" /> The tank is a little over half full, at 1.663 m. Check: the transmitter sees a load of 32 kΩ, far above the 2 kΩ or so that a voltage output usually needs as a minimum, and its source resistance at PA0 is $22 \parallel 10 = 6.9$ kΩ, easy for 239.5 cycles. A 1 mm step is much finer than the waves on the water, so average the readings. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: The charge current of a solar battery through a shunt
+
+A solar site charges its battery with up to 10 A. The current flows through a 5 mΩ shunt resistor in the negative wire, so the voltage across it is small. A rail-to-rail op-amp on 3.3 V, wired as a non-inverting amplifier with $R_g = 1$ kΩ and $R_f = 56$ kΩ, raises it for PA1.
+
+**Given:**
+- Shunt: 5 mΩ; current 0 to 10 A
+- Non-inverting gain: $G = 1 + R_f / R_g$, with $R_f = 56$ kΩ, $R_g = 1$ kΩ
+- Assume an input offset voltage of the op-amp of up to 2 mV
+- ADC: 12 bits, 3.3 V, 4096 steps
+
+**Find:** the shunt voltage at 10 A and the gain that would give exactly 3.0 V, the real gain and the output at 10 A, the current for one ADC step, the code at 6.2 A, the current error from the offset, and the power in the shunt at 10 A.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Shunt voltage and ideal gain.**
+
+   $$V_s = 10 \times 0.005 = 0.050\ \text{V}, \qquad G = \frac{3.0}{0.050} = 60$$
+
+   That needs $R_f = 59$ kΩ, not a common value, so the next lower common value, 56 kΩ, is used. ✅
+
+2. **Real gain and output.**
+
+   $$G = 1 + \frac{56}{1} = 57, \qquad V_o = 0.050 \times 57 = 2.85\ \text{V}$$ ✅
+
+3. **Current for one step.** At 10 A the code is $2.85 / 3.3 \times 4096 = 3537$:
+
+   $$\frac{10\ \text{A}}{3537} = 2.83\ \text{mA per step}$$ ✅
+
+4. **Code at 6.2 A.**
+
+   $$\text{code} = 6.2 \times 0.005 \times 57 \times \frac{4096}{3.3} = 2193$$ ✅
+
+5. **Offset and shunt power.** An offset of 2 mV at the input looks like a current of $0.002 / 0.005 = 0.4$ A. The shunt heats with $10^2 \times 0.005 = 0.5$ W. ✅
+
+6. **Answer and check.** <span data-check="0.050" data-unit="V" data-label="Shunt voltage at 10 A" /> <span data-check="60" data-unit="" data-label="Ideal gain" /> <span data-check="57" data-unit="" data-label="Real gain" /> <span data-check="2.85" data-unit="V" data-label="Output at 10 A" /> <span data-check="2.83" data-unit="mA" data-label="Current for one step" /> <span data-check="2193" data-unit="" data-tol="1" data-label="Code at 6.2 A" /> <span data-check="0.4" data-unit="A" data-label="Offset error" /> <span data-check="0.5" data-unit="W" data-label="Shunt power" /> The ADC can show 2.83 mA, but the offset can move the reading by 0.4 A. So the step size does not set the accuracy here; the op-amp does. Check: measure the code with no current at start-up and subtract it, and keep the output below 3.3 V even at the largest current, as 2.85 V does. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Sampling time for a battery divider at a borehole pump
+
+A borehole pump controller watches its 12 V lead-acid battery. The battery reaches 14.4 V while it charges. A divider of 100 kΩ on top and 22 kΩ below feeds PA4 with no buffer, because large resistors take little current from the battery.
+
+**Given:**
+- Battery: 12.6 V at rest, up to 14.4 V while it charges
+- Divider: 100 kΩ on top, 22 kΩ below
+- ADC clock: 12 MHz; sample capacitor $C_{ADC} = 8$ pF; switch resistance $R_{ADC} = 1$ kΩ (datasheet values)
+- Rule for 12 bits: $T_s \geq (R_{source} + R_{ADC})\, f_{ADC}\, C_{ADC} \ln(2^{14})$, in ADC cycles
+- Sampling settings: 1.5, 7.5, 13.5, 28.5, 41.5, 55.5, 71.5, 239.5 cycles
+
+**Find:** the voltage at PA4 at 14.4 V, the battery voltage for one ADC step, the divider current and the charge it takes a day, the source resistance, the shortest sampling time, and the setting to choose.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Voltage at PA4.**
+
+   $$k = \frac{22}{100 + 22} = 0.1803, \qquad V = 14.4 \times 0.1803 = 2.597\ \text{V}$$ ✅
+
+2. **Battery voltage for one step.**
+
+   $$\frac{0.806\ \text{mV}}{0.1803} = 4.47\ \text{mV}$$ ✅
+
+3. **Divider current.**
+
+   $$I = \frac{12.6}{122\ \text{k}\Omega} = 103.3\ \mu\text{A}, \qquad 103.3\ \mu\text{A} \times 24\ \text{h} = 2.48\ \text{mAh a day}$$ ✅
+
+4. **Source resistance.** The ADC sees the two resistors side by side:
+
+   $$R_{source} = 100 \parallel 22 = 18.03\ \text{k}\Omega$$ ✅
+
+5. **Shortest sampling time.** $\ln(2^{14}) = 9.704$:
+
+   $$T_s \geq 19{,}033 \times 12 \times 10^6 \times 8 \times 10^{-12} \times 9.704 = 17.7\ \text{cycles}$$
+
+   13.5 cycles is too short; 28.5 cycles is the first setting above it, and it accepts up to 29.6 kΩ. ✅
+
+6. **Answer and check.** <span data-check="2.597" data-unit="V" data-label="Voltage at PA4, 14.4 V" /> <span data-check="4.47" data-unit="mV" data-label="Battery voltage for one step" /> <span data-check="103.3" data-unit="µA" data-label="Divider current" /> <span data-check="2.48" data-unit="mAh" data-label="Charge a day" /> <span data-check="18.03" data-unit="kΩ" data-label="Source resistance" /> <span data-check="17.7" data-unit="" data-label="Shortest sampling time, cycles" /> <span data-check="28.5" data-unit="" data-tol="0" data-label="Setting to choose, cycles" /> Choose 28.5 cycles or longer; 239.5 cycles costs only 21 µs and leaves a large margin. Check: the pin stays below 3.3 V even while the battery charges, and 2.48 mAh a day is small for a battery of tens of ampere-hours. A 100 nF capacitor from PA4 to GND also fills the sample capacitor from its own charge. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
