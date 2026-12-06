@@ -869,6 +869,110 @@ void CAN_PrintErrorCounters(void)
 **DMA priority:** Give the ADC DMA channel a higher priority than DMA for a display: a lost display frame matters less than a lost measurement.
 </Card>
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real machine: the CPU time that interrupts take and what DMA saves, the time an alarm frame waits for the CAN bus, and a timer that starts ADC conversions into a DMA buffer. The CPU runs at 72 MHz and the CAN bus at 500 kbps.
+
+### Problem 1: Interrupt per byte, or DMA, for a Modbus gateway
+
+A gateway on a water plant receives Modbus data on USART2 at 115200 baud, 8N1, with no pause between bytes. The first firmware takes one receive interrupt for each byte. A motor control interrupt of higher priority sometimes runs for 120 µs.
+
+**Given:**
+- 115200 baud, 10 bits a byte
+- Assume each receive interrupt costs 150 CPU cycles at 72 MHz
+- The USART holds one received byte; the next byte overwrites it after one byte time (overrun)
+- Longest higher-priority interrupt: 120 µs
+- With DMA and the idle line interrupt: one interrupt per 64-byte frame
+
+**Find:** the bytes a second, the time of one interrupt, the CPU share, the time of one byte, whether the 120 µs interrupt causes an overrun, and the interrupts a second with DMA.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Bytes and interrupt time.** $115{,}200 / 10 = 11{,}520$ bytes/s. One interrupt takes $150 / 72\ \text{MHz} = 2.08\ \mu\text{s}$. ✅
+
+2. **CPU share.** $11{,}520 \times 2.08\ \mu\text{s} = 2.4$ percent. ✅
+
+3. **Byte time.** $1 / 11{,}520 = 86.8\ \mu\text{s}$. ✅
+
+4. **Overrun.** The motor interrupt blocks the receive interrupt for 120 µs, longer than 86.8 µs, so the next byte arrives before the last one is read, and one byte is lost. ✅
+
+5. **With DMA.** The DMA controller moves each byte without the CPU, whatever interrupt runs, and the CPU is called $11{,}520 / 64 = 180$ times a second. ✅
+
+6. **Answer and check.** <span data-check="11520" data-unit="bytes/s" data-tol="0" data-label="Bytes a second" /> <span data-check="2.08" data-unit="µs" data-label="Time of one interrupt" /> <span data-check="2.4" data-unit="%" data-label="CPU share" /> <span data-check="86.8" data-unit="µs" data-label="Byte time" /> <span data-check="180" data-unit="" data-tol="0" data-label="Interrupts a second with DMA" /> The CPU share of 2.4 percent looks harmless, but the overrun is the real problem: any interrupt longer than 86.8 µs loses a byte, and a lost byte breaks a Modbus frame. Check: DMA removes both problems at once. Raising the USART priority above the motor would also work, but then the motor interrupt waits instead. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: How long an alarm waits for the CAN bus
+
+In this lesson Node A sends its alarm flags with ID 0x300 and 1 data byte. At the moment the alarm is ready, another node has just started an 8-byte frame, and a heartbeat (0x001, 1 byte) and a sensor frame (0x100, 2 bytes) are also waiting to send.
+
+**Given:**
+- Bit rate: 500 kbps, 2 µs a bit
+- Frame bits: $44 + 8n$, plus 3 bits of space; worst-case stuff bits $\lfloor (34 + 8n - 1) / 4 \rfloor$
+- A lower ID wins arbitration
+- The 8-byte frame already on the bus cannot be stopped
+
+**Find:** the worst-case bits of an 8-byte, a 1-byte and a 2-byte frame, the time the alarm takes to finish with ID 0x300, and the time if the alarm moves to ID 0x080.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Frame lengths.** 8 bytes: $108 + 24 + 3 = 135$ bits. 1 byte: $52 + 10 + 3 = 65$ bits. 2 bytes: $60 + 12 + 3 = 75$ bits. ✅
+
+2. **ID 0x300.** The alarm has the highest ID, so it waits for the frame on the bus, then loses to 0x001 and to 0x100:
+
+   $$135 + 65 + 75 + 65 = 340\ \text{bits} = 680\ \mu\text{s}$$ ✅
+
+3. **ID 0x080.** It still waits for the frame on the bus and loses to 0x001, but wins over 0x100:
+
+   $$135 + 65 + 65 = 265\ \text{bits} = 530\ \mu\text{s}$$ ✅
+
+4. **Answer and check.** <span data-check="135" data-unit="bits" data-tol="0" data-label="8-byte frame" /> <span data-check="65" data-unit="bits" data-tol="0" data-label="1-byte frame" /> <span data-check="75" data-unit="bits" data-tol="0" data-label="2-byte frame" /> <span data-check="680" data-unit="µs" data-label="Alarm time, ID 0x300" /> <span data-check="530" data-unit="µs" data-label="Alarm time, ID 0x080" /> The alarm arrives within 0.68 ms even with the lowest priority. Check: on a busy bus the waiting list is longer, and a low-priority ID can wait for many frames. Give the alarm a low ID number, because the ID is the priority on CAN. The alarm itself still acts in the node's own firmware first; the bus only reports it. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: Vibration samples of a pump by timer, ADC and DMA
+
+A vibration sensor on a pump bearing must be sampled at exactly 10 kHz for a frequency analysis. TIM3 triggers each ADC conversion, and DMA writes the results into a circular buffer of 1024 samples, as two halves of 512.
+
+**Given:**
+- Timer clock: 72 MHz; PSC = 71
+- ADC: 239.5 cycles at 12 MHz, which is 21 µs a conversion
+- Buffer: 1024 samples of 2 bytes; SRAM of the STM32F103C8: 20 KB (20,480 bytes)
+- Each half is analysed as one 512-point block
+
+**Find:** the ARR for 10 kHz, whether a conversion fits in one sample period, the RAM the buffer takes and its share of SRAM, the time to fill a half, the DMA interrupts a second, the frequency step of a 512-point block, and the highest frequency it can show.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ARR.** The counter runs at $72\ \text{MHz} / 72 = 1$ MHz, so 10 kHz needs 100 counts: ARR = 99. ✅
+
+2. **Conversion.** 21 µs fits inside the 100 µs period. ✅
+
+3. **RAM.** $1024 \times 2 = 2048$ bytes, 10 percent of the 20 KB. ✅
+
+4. **Timing.** A half fills in $512 / 10{,}000 = 51.2$ ms; with a half and a full interrupt, that is $2 \times 10{,}000 / 1024 = 19.5$ interrupts a second. ✅
+
+5. **Frequency step and limit.** $10{,}000 / 512 = 19.5$ Hz per step, up to $10{,}000 / 2 = 5000$ Hz. ✅
+
+6. **Answer and check.** <span data-check="99" data-unit="" data-tol="0" data-label="ARR" /> <span data-check="2048" data-unit="bytes" data-tol="0" data-label="Buffer RAM" /> <span data-check="10" data-unit="%" data-label="Share of SRAM" /> <span data-check="51.2" data-unit="ms" data-label="Time to fill a half" /> <span data-check="19.5" data-unit="" data-label="DMA interrupts a second" /> <span data-check="19.5" data-unit="Hz" data-label="Frequency step" /> <span data-check="5000" data-unit="Hz" data-label="Highest frequency" /> The timer, not the CPU, sets the sample instants, so the rate stays exact while the CPU analyses the other half. Check: the analysis must finish in 51.2 ms. A bearing fault tone of a few hundred hertz is well inside 5 kHz, but an RC filter below 5 kHz must stop higher noise from folding into the result. ✅
+
+</Steps>
+
+</details>
+
 ## What You Learned
 
 <InArticleAd />
