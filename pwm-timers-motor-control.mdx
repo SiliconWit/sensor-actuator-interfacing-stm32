@@ -669,6 +669,117 @@ void HAL_TIM_IC_CaptureCallback(TIM_HandleTypeDef *htim)
 
 **Soft start.** The ramp in this project limits the starting current. In a product, run the ramp from a timer interrupt, so that the acceleration stays the same when the main loop is busy.
 
+## Practice problems
+
+Each problem uses the ideas of this lesson on a real machine: the prescaler and auto-reload that set a PWM period, the duty cycle that sets an average voltage or power, and the frequency error of an integer ARR. The timer clock is 72 MHz, and PSC and ARR each fit in 0 to 65,535.
+
+### Problem 1: A slow PWM for a bakery oven heater
+
+A 2 kW heater in a small bakery oven is switched by a zero-cross solid-state relay (SSR) on 50 Hz mains. Such a relay turns on and off only where the mains voltage crosses zero, every 10 ms, so a fast PWM is useless. The firmware uses TIM4 with a 2 s period and drives the SSR input from its channel 1.
+
+**Given:**
+- Timer clock: 72 MHz; PWM mode 1, duty = CCR / (ARR + 1)
+- Period wanted: 2 s; choose PSC = 35999
+- Mains: 50 Hz, so a half cycle is 10 ms
+- Heater: 2000 W at full power; the temperature loop asks for 37 percent
+
+**Find:** the counter clock, the ARR, the counts in one half cycle, the smallest real step of power in percent, the CCR for 37 percent, the on time in each period, and the average heater power.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Counter clock.**
+
+   $$f_{cnt} = \frac{72\ \text{MHz}}{35999 + 1} = 2000\ \text{Hz}$$ ✅
+
+2. **ARR for 2 s.** $2 \times 2000 = 4000$ counts, so ARR = 3999. ✅
+
+3. **Smallest real step.** A half cycle is $0.010 \times 2000 = 20$ counts. The SSR can only add whole half cycles, and a period holds 200 of them, so the real step is $10\ \text{ms} / 2\ \text{s} = 0.5$ percent. ✅
+
+4. **CCR and power.** $\text{CCR} = 0.37 \times 4000 = 1480$. The heater is on for $0.37 \times 2 = 0.74$ s of every 2 s, and the average power is $0.37 \times 2000 = 740$ W. ✅
+
+5. **Answer and check.** <span data-check="2000" data-unit="Hz" data-label="Counter clock" /> <span data-check="3999" data-unit="" data-tol="0" data-label="ARR" /> <span data-check="20" data-unit="" data-tol="0" data-label="Counts in a half cycle" /> <span data-check="0.5" data-unit="%" data-label="Smallest real step" /> <span data-check="1480" data-unit="" data-tol="0" data-label="CCR for 37 percent" /> <span data-check="0.74" data-unit="s" data-label="On time" /> <span data-check="740" data-unit="W" data-label="Average power" /> The timer gives 4000 steps, but the relay turns them into 200 real steps of 0.5 percent. Check: an oven takes minutes to change temperature, so a 2 s period is invisible in the temperature, and 0.5 percent of 2 kW is 10 W, a fine step for an oven. ✅
+
+</Steps>
+
+</details>
+
+### Problem 2: A gate motor behind an L298N
+
+A small sliding gate is moved by a 12 V DC motor through an L298N, as in this lesson. The L298N uses bipolar transistors, which drop a few volts while they conduct. At 70 percent duty the motor draws 1.2 A.
+
+**Given:**
+- Supply: 12 V
+- Assume a total drop of 2.5 V in the two conducting L298N transistors at 1.2 A
+- Duty: 70 percent; motor current 1.2 A (treat as steady)
+- The motor sees, on average, duty × (supply minus drop)
+
+**Find:** the average voltage on the motor, the power lost in the L298N, the power that reaches the motor, the power from the supply, the share of the supply voltage lost in the bridge, and the duty needed for an average of 8 V on the motor.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **Average motor voltage.**
+
+   $$V_m = 0.70 \times (12 - 2.5) = 6.65\ \text{V}$$ ✅
+
+2. **Powers.** The current flows only during the on time:
+
+   $$P_{bridge} = 2.5 \times 1.2 \times 0.70 = 2.10\ \text{W}, \qquad P_{motor} = 6.65 \times 1.2 = 7.98\ \text{W}$$
+
+   $$P_{supply} = 12 \times 1.2 \times 0.70 = 10.08\ \text{W}$$ ✅
+
+3. **Share lost.** $2.5 / 12 = 20.8$ percent of the supply voltage never reaches the motor. ✅
+
+4. **Duty for 8 V.**
+
+   $$D = \frac{8}{12 - 2.5} = 84.2\ \text{percent}$$ ✅
+
+5. **Answer and check.** <span data-check="6.65" data-unit="V" data-label="Average motor voltage" /> <span data-check="2.10" data-unit="W" data-label="Power lost in the L298N" /> <span data-check="7.98" data-unit="W" data-label="Power to the motor" /> <span data-check="10.08" data-unit="W" data-label="Power from the supply" /> <span data-check="20.8" data-unit="%" data-label="Share of voltage lost" /> <span data-check="84.2" data-unit="%" data-label="Duty for 8 V" /> Of 10.08 W from the supply, 2.10 W heats the L298N. Check: $2.10 + 7.98 = 10.08$ W, so the powers agree. The L298N needs its heat sink at this current; a MOSFET bridge would lose a small part of this and give the motor nearly the full 12 V. ✅
+
+</Steps>
+
+</details>
+
+### Problem 3: An alarm tone for a cold room door
+
+The cold room door alarm should sound at 2.7 kHz, where small piezo buzzers are loudest. The buzzer is on TIM3 channel 2, which shares its counter with the motor on channel 1, as in this lesson. The counter clock is 1 MHz (PSC = 71), and the motor runs at CCR = 600 with ARR = 999.
+
+**Given:**
+- Counter clock: 1 MHz; $f = 1\,\text{MHz} / (\text{ARR} + 1)$
+- Tone wanted: 2700 Hz, 50 percent duty
+- Motor: CCR 600 at ARR 999; during the tone the code scales it as CCR × new ARR / 999 (integer)
+- For comparison: a timer of its own for the buzzer with PSC = 0 (72 MHz counter)
+
+**Find:** the ARR, the real frequency and its error, the CCR for 50 percent, the scaled motor CCR and its duty during the tone, and the ARR and error with PSC = 0.
+
+<details>
+<summary>**Solution**</summary>
+
+<Steps>
+
+1. **ARR.** $1{,}000{,}000 / 2700 = 370.4$ counts, which rounds to 370, so ARR = 369. ✅
+
+2. **Real frequency.**
+
+   $$f = \frac{1{,}000{,}000}{370} = 2702.7\ \text{Hz}, \qquad \text{error} = +0.10\ \text{percent}$$ ✅
+
+3. **Buzzer CCR.** $370 / 2 = 185$. ✅
+
+4. **Motor during the tone.** $600 \times 369 / 999 = 221$ (integer), and $221 / 370 = 59.7$ percent, close to the 60 percent before. ✅
+
+5. **With PSC = 0.** $72{,}000{,}000 / 2700 = 26{,}667$ counts, so ARR = 26666, $f = 2699.97$ Hz and the error is -0.0012 percent. ✅
+
+6. **Answer and check.** <span data-check="369" data-unit="" data-tol="0" data-label="ARR" /> <span data-check="2702.7" data-unit="Hz" data-label="Real frequency" /> <span data-check="0.10" data-unit="%" data-label="Frequency error" /> <span data-check="185" data-unit="" data-tol="0" data-label="Buzzer CCR" /> <span data-check="221" data-unit="" data-tol="0" data-label="Motor CCR during the tone" /> <span data-check="59.7" data-unit="%" data-label="Motor duty during the tone" /> <span data-check="26666" data-unit="" data-tol="0" data-label="ARR with PSC = 0" /> A 0.1 percent error is about 3 Hz, which nobody hears. Check: the shared counter also moves the motor to a 2.7 kHz PWM while the tone sounds, so the scaled CCR keeps its speed. A product gives the buzzer a timer of its own, which also gives a finer frequency. ✅
+
+</Steps>
+
+</details>
+
 ## Engineering problems
 
 <InArticleAd />
